@@ -11,7 +11,7 @@ from app.providers.base import (
     ProviderQuotaExhaustedError,
     ProviderRateLimitedError,
 )
-from app.providers.scrapedo import ScrapeDoPoolProvider
+from app.providers.scrapedo import ScrapeDoProvider
 from app.providers.scrapingbee import ScrapingBeePoolProvider
 
 log = get_logger(__name__)
@@ -31,25 +31,19 @@ class ProviderRegistry:
 
         self._cooldowns: dict[str, float] = {}
         self._fail_counts: dict[str, int] = {}
+        self._blocked_counts: dict[str, int] = {}
         self._last_status: dict[str, str] = {}
 
         self._default_cooldown_seconds = 0
         self._rate_limit_cooldown_seconds = 300
         self._blocked_cooldown_seconds = 1800
+        self._blocked_cooldown_threshold = 3
 
         concurrency_limit = max(1, settings.provider_concurrency_limit)
-        scrapedo_keys = (
-            settings.get_scrapedo_keys()
-            if callable(getattr(settings, "get_scrapedo_keys", None))
-            else [
-                key.strip()
-                for key in [getattr(settings, "scrapedo_api_key", "")]
-                if isinstance(key, str) and key.strip()
-            ]
-        )
-        if scrapedo_keys:
-            self.providers["scrapedo"] = ScrapeDoPoolProvider(
-                api_keys=scrapedo_keys,
+        scrapedo_key = str(getattr(settings, "scrapedo_api_key", "") or "").strip()
+        if scrapedo_key:
+            self.providers["scrapedo"] = ScrapeDoProvider(
+                api_key=scrapedo_key,
                 base_url=getattr(settings, "scrapedo_base_url", "https://api.scrape.do"),
                 timeout=settings.provider_timeout_seconds,
                 max_retries=settings.provider_max_retries,
@@ -124,6 +118,7 @@ class ProviderRegistry:
 
     def _clear_health(self, name: str) -> None:
         self._fail_counts[name] = 0
+        self._blocked_counts[name] = 0
         self._cooldowns.pop(name, None)
         self._last_status.pop(name, None)
 
@@ -193,9 +188,16 @@ class ProviderRegistry:
             return
 
         if isinstance(exc, ProviderBlockedError):
-            self._last_status[provider_name] = "blocked"
-            self._set_cooldown(provider_name, self._blocked_cooldown_seconds)
+            self._blocked_counts[provider_name] = (
+                self._blocked_counts.get(provider_name, 0) + 1
+            )
+            if self._blocked_counts[provider_name] >= self._blocked_cooldown_threshold:
+                self._last_status[provider_name] = "blocked"
+                self._set_cooldown(provider_name, self._blocked_cooldown_seconds)
             return
+
+        # Non-block failures reset the consecutive security-check streak.
+        self._blocked_counts[provider_name] = 0
 
         # generic repeated failures
         if failures >= 5:

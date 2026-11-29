@@ -23,6 +23,8 @@ const REASON_LABELS: Record<string, string> = {
 };
 
 const STATUS_LABELS: Record<string, string> = {
+  elevated_errors: "Elevated errors",
+  unhealthy: "Unhealthy",
   provider_error: "Connection issue",
   parse_error: "Unreadable data",
   rate_limited: "Slowing down",

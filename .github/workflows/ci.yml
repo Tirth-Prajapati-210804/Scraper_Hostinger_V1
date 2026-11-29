@@ -30,7 +30,6 @@ jobs:
       JWT_SECRET_KEY: ci-secret-key-ci-secret-key-ci-secret-key-123456
       ADMIN_EMAIL: admin@example.com
       ADMIN_PASSWORD: StrongPassword123!
-      SEARCHAPI_KEY: test-key
       PYTHONUNBUFFERED: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:

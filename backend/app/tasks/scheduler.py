@@ -65,6 +65,9 @@ class FlightScheduler:
         self._is_running = False
         self._is_collecting = False
         self._stop_requested = False
+        self._consecutive_blocks = 0
+        self._halt_reason: dict[str, object] | None = None
+        self._credits_used: float = 0.0
         self._lock_connection: AsyncConnection | None = None
         self._active_task: asyncio.Task | None = None
         self._check_states: dict[tuple[str, str, str], str] = {}
@@ -89,6 +92,7 @@ class FlightScheduler:
             "prices_done": 0,
             "prices_failed": 0,
             "dates_scraped": 0,
+            "credits_used": 0.0,
             "current_origin": "",
             "current_destination": "",
             "current_date": "",
@@ -116,6 +120,9 @@ class FlightScheduler:
         self._retry_started = 0
         self._retry_done = 0
         self._planned_checks_total = 0
+        self._consecutive_blocks = 0
+        self._halt_reason = None
+        self._credits_used = 0.0
         self._progress = {
             "routes_total": 0,
             "routes_done": 0,
@@ -132,6 +139,7 @@ class FlightScheduler:
             "prices_done": 0,
             "prices_failed": 0,
             "dates_scraped": 0,
+            "credits_used": 0.0,
             "current_origin": "",
             "current_destination": "",
             "current_date": "",
@@ -686,8 +694,9 @@ class FlightScheduler:
                     collector = PriceCollector(
                         session_factory=self.session_factory,
                         providers=providers,
-                        on_provider_success=self.provider_registry.report_success,
+                        on_provider_success=self._on_provider_success,
                         on_provider_failure=self._on_provider_failure,
+                        on_credits_used=self._record_credits_used,
                         on_item_started=lambda origin, destination, depart_date, is_retry: self._record_item_started(
                             origin,
                             destination,
@@ -774,8 +783,12 @@ class FlightScheduler:
                             await self._pause_group_if_exhausted(group_plan["group"])
 
                     if self._stop_requested:
-                        run.status = "stopped"
-                        run.errors = []
+                        if self._halt_reason is not None:
+                            run.status = "failed"
+                            run.errors = [self._halt_reason]
+                        else:
+                            run.status = "stopped"
+                            run.errors = []
                     elif total_success == 0 and total_errors > 0:
                         run.status = "failed"
                     elif total_final_missing > 0:
@@ -796,6 +809,7 @@ class FlightScheduler:
                     run.routes_success = route_success
                     run.routes_failed = route_failed
                     run.dates_scraped = total_success
+                    run.credits_used = round(self._credits_used, 2)
                     run.finished_at = datetime.now(UTC)
                     await session.commit()
 
@@ -1050,23 +1064,57 @@ class FlightScheduler:
 
         return [d for d in dates if len(done_by_date.get(d, set())) < target]
 
-    def _on_provider_failure(self, provider_name: str, exc: BaseException) -> None:
-        """Report the failure, and halt the whole run on quota/auth errors.
+    def _record_credits_used(self, credits: float) -> None:
+        self._credits_used = round(self._credits_used + max(0.0, float(credits)), 2)
+        self._progress["credits_used"] = self._credits_used
 
-        These are system-wide blocks, not bad dates: continuing just throws the
-        same error on every remaining date. Setting _stop_requested winds the
-        run down via the existing stop path, and crucially does NOT mark those
-        dates done -- they collect normally next cycle once credit/key is back.
-        """
+    def _on_provider_success(self, provider_name: str) -> None:
+        self._consecutive_blocks = 0
+        self.provider_registry.report_success(provider_name)
+
+    def _on_provider_failure(self, provider_name: str, exc: BaseException) -> None:
+        """Report the failure, and halt the run on quota/auth or 3 consecutive blocks."""
         self.provider_registry.report_failure(provider_name, exc)
-        if isinstance(exc, (ProviderQuotaExhaustedError, ProviderAuthError, ProviderBlockedError)):
+        if isinstance(exc, ProviderQuotaExhaustedError):
+            self._consecutive_blocks = 0
+            self._halt_reason = {
+                "code": "quota_exhausted",
+                "detail": "Provider credits exhausted — top up credits to resume collection.",
+            }
             if not self._stop_requested:
-                log.warning(
-                    "collection_halted_provider_block",
-                    provider=provider_name,
-                    reason=type(exc).__name__,
-                )
+                log.warning("collection_halted_provider_block", provider=provider_name, reason=type(exc).__name__)
             self._stop_requested = True
+            return
+
+        if isinstance(exc, ProviderAuthError):
+            self._consecutive_blocks = 0
+            self._halt_reason = {
+                "code": "auth_error",
+                "detail": "Provider API key was rejected — check configuration.",
+            }
+            if not self._stop_requested:
+                log.warning("collection_halted_provider_block", provider=provider_name, reason=type(exc).__name__)
+            self._stop_requested = True
+            return
+
+        if isinstance(exc, ProviderBlockedError):
+            self._consecutive_blocks += 1
+            if self._consecutive_blocks >= 3:
+                self._halt_reason = {
+                    "code": "provider_blocked",
+                    "detail": "KAYAK showed 3 consecutive security checks — collection paused.",
+                }
+                if not self._stop_requested:
+                    log.warning(
+                        "collection_halted_provider_block",
+                        provider=provider_name,
+                        reason=type(exc).__name__,
+                        consecutive_blocks=self._consecutive_blocks,
+                    )
+                self._stop_requested = True
+            return
+
+        self._consecutive_blocks = 0
 
     def _error_cap_since(self) -> datetime | None:
         """Parse scrape_error_cap_since into a UTC datetime.
@@ -1172,17 +1220,14 @@ class FlightScheduler:
                     await session.commit()
 
                     result = await session.execute(
-                        select(RouteGroup).where(
-                            RouteGroup.id == group_id,
-                            RouteGroup.is_active.is_(True),
-                        )
+                        select(RouteGroup).where(RouteGroup.id == group_id)
                     )
 
                     group = result.scalar_one_or_none()
 
                     if not group:
                         run.status = "failed"
-                        run.errors = [{"code": "group_not_found", "detail": "Route group not found or inactive."}]
+                        run.errors = [{"code": "group_not_found", "detail": "Route group not found."}]
                         run.finished_at = datetime.now(UTC)
                         await session.commit()
                         return stats
@@ -1227,8 +1272,9 @@ class FlightScheduler:
                     collector = PriceCollector(
                         session_factory=self.session_factory,
                         providers=providers,
-                        on_provider_success=self.provider_registry.report_success,
+                        on_provider_success=self._on_provider_success,
                         on_provider_failure=self._on_provider_failure,
+                        on_credits_used=self._record_credits_used,
                         on_item_started=lambda origin, destination, depart_date, is_retry: self._record_item_started(
                             origin,
                             destination,
@@ -1301,8 +1347,12 @@ class FlightScheduler:
                         await self._pause_group_if_exhausted(group)
 
                     if self._stop_requested:
-                        run.status = "stopped"
-                        run.errors = []
+                        if self._halt_reason is not None:
+                            run.status = "failed"
+                            run.errors = [self._halt_reason]
+                        else:
+                            run.status = "stopped"
+                            run.errors = []
                     elif stats["success"] == 0 and stats["errors"] > 0:
                         run.status = "failed"
                     elif total_final_missing > 0:
@@ -1322,6 +1372,7 @@ class FlightScheduler:
                     run.routes_success = route_success
                     run.routes_failed = route_failed
                     run.dates_scraped = stats["success"]
+                    run.credits_used = round(self._credits_used, 2)
                     run.finished_at = datetime.now(UTC)
                     await session.commit()
 

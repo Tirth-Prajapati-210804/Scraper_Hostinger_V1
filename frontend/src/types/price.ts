@@ -16,6 +16,7 @@ export interface DailyPrice {
     actual_outbound_destination?: string | null;
     actual_return_origin?: string | null;
     actual_return_destination?: string | null;
+    return_date?: string | null;
     duration_text?: string | null;
     leg_durations?: number[] | null;
     legs?: Array<{
@@ -50,6 +51,7 @@ export interface CollectionRun {
   routes_success: number;
   routes_failed: number;
   dates_scraped: number;
+  credits_used?: number;
   errors: unknown[] | null;
 }
 
@@ -85,6 +87,7 @@ export interface ScrapeLogEntry {
   requested_currency: string | null;
   detected_currency: string | null;
   cheapest_price: number | null;
+  credits_used?: number | null;
   error_message: string | null;
   duration_ms: number | null;
   created_at: string;

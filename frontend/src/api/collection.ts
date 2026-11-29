@@ -43,12 +43,23 @@ export async function stopCollection(): Promise<{ status: string }> {
   return res.data;
 }
 
-export async function triggerGroupCollection(groupId: string): Promise<void> {
-  await api.post(`/api/v1/collection/trigger-group/${groupId}`);
+export async function triggerGroupCollection(
+  groupId: string,
+): Promise<{ status: string; group_id?: string }> {
+  const res = await api.post<{ status: string; group_id?: string }>(
+    `/api/v1/collection/trigger-group/${groupId}`,
+  );
+  return res.data;
 }
 
-export async function triggerGroupCollectionDate(groupId: string, date: string): Promise<void> {
-  await api.post(`/api/v1/collection/trigger-group/${groupId}/date/${date}`);
+export async function triggerGroupCollectionDate(
+  groupId: string,
+  date: string,
+): Promise<{ status: string; group_id?: string; date?: string }> {
+  const res = await api.post<{ status: string; group_id?: string; date?: string }>(
+    `/api/v1/collection/trigger-group/${groupId}/date/${date}`,
+  );
+  return res.data;
 }
 
 export interface ResetCapsResult {

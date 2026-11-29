@@ -76,6 +76,7 @@ export interface RouteGroupProgress {
   dates_with_data: number;
   coverage_percent: number;
   last_scraped_at: string | null;
+  effective_end_date?: string | null;
   per_origin: Record<string, { total: number; collected: number }>;
   scraped_dates: string[];
   /** Attempted-but-uncollected dates: ISO date -> why it is blank. */

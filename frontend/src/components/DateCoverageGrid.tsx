@@ -11,6 +11,13 @@ interface DateCoverageGridProps {
    *  the first date that happens to have data. */
   windowStart?: string | null;
   windowEnd?: string | null;
+  /** Effective horizon-capped end date returned by backend progress, used when
+   *  displaying the window so unreachable dates beyond SCRAPE_MAX_DAYS_AHEAD
+   *  are not painted as missing gaps. */
+  effectiveEndDate?: string | null;
+  /** Trigger a targeted single-date scrape for an uncollected tile. */
+  onRetryDate?: (iso: string) => void;
+  retryingDate?: string | null;
 }
 
 function addDays(date: Date, days: number): Date {
@@ -58,13 +65,19 @@ function cellKindFor(
   return "pending";
 }
 
-function cellTitle(iso: string, kind: CellKind, statuses: Record<string, DateStatusSummary>): string {
+function cellTitle(
+  iso: string,
+  kind: CellKind,
+  statuses: Record<string, DateStatusSummary>,
+  clickable?: boolean,
+): string {
   const base = `${formatDisplayDate(iso)} — ${CELL_LABEL[kind]}`;
   const attempts = statuses[iso]?.attempts ?? 0;
+  const suffix = clickable ? " · Click to retry this date" : "";
   if (kind !== "collected" && kind !== "pending" && attempts > 0) {
-    return `${base} (tried ${attempts}×)`;
+    return `${base} (tried ${attempts}×)${suffix}`;
   }
-  return base;
+  return `${base}${suffix}`;
 }
 
 interface MonthGroup {
@@ -82,9 +95,17 @@ const DARK_FILL: Record<CellKind, boolean> = {
   pending: false,
 };
 
-export function DateCoverageGrid({ progress, windowStart, windowEnd }: DateCoverageGridProps) {
+export function DateCoverageGrid({
+  progress,
+  windowStart,
+  windowEnd,
+  effectiveEndDate,
+  onRetryDate,
+  retryingDate,
+}: DateCoverageGridProps) {
   const scrapedSet = useMemo(() => new Set(progress.scraped_dates), [progress.scraped_dates]);
   const dateStatuses = useMemo(() => progress.date_statuses ?? {}, [progress.date_statuses]);
+  const resolvedWindowEnd = effectiveEndDate ?? progress.effective_end_date ?? windowEnd;
 
   const today = useMemo(() => {
     const value = new Date();
@@ -108,22 +129,22 @@ export function DateCoverageGrid({ progress, windowStart, windowEnd }: DateCover
 
   const originCount = Object.keys(progress.per_origin).length || 1;
   const daySpan = useMemo(() => {
-    // Span from the start date through the configured window end (inclusive)
-    // when known, so the whole travel window is drawn.
-    if (windowEnd) {
-      const end = new Date(`${windowEnd}T00:00:00`);
+    // Span from the start date through the effective/configured window end (inclusive)
+    // when known, so the whole reachable travel window is drawn.
+    if (resolvedWindowEnd) {
+      const end = new Date(`${resolvedWindowEnd}T00:00:00`);
       const diff = Math.round((end.getTime() - startDate.getTime()) / 86_400_000) + 1;
-      return Math.max(diff, 30);
+      return Math.max(diff, 1);
     }
     const known = [...progress.scraped_dates, ...Object.keys(dateStatuses)].sort();
     if (known.length >= 2) {
       const last = new Date(`${known[known.length - 1]}T00:00:00`);
       const diff = Math.round((last.getTime() - startDate.getTime()) / 86_400_000) + 1;
-      return Math.max(diff, 30);
+      return Math.max(diff, 1);
     }
     const approx = originCount > 0 ? Math.round(progress.total_dates / originCount) : 90;
-    return Math.max(approx, 30);
-  }, [windowEnd, startDate, originCount, progress.scraped_dates, dateStatuses, progress.total_dates]);
+    return Math.max(approx, 1);
+  }, [resolvedWindowEnd, startDate, originCount, progress.scraped_dates, dateStatuses, progress.total_dates]);
 
   const months = useMemo<MonthGroup[]>(() => {
     const groups: MonthGroup[] = [];
@@ -208,22 +229,42 @@ export function DateCoverageGrid({ progress, windowStart, windowEnd }: DateCover
           <div key={month.label}>
             <p className="mb-1.5 text-xs font-medium text-slate-500">{month.label}</p>
             <div className="flex flex-wrap gap-1">
-              {month.days.map(({ iso, kind, isToday, day }) => (
-                <div
-                  key={iso}
-                  title={cellTitle(iso, kind, dateStatuses)}
-                  className={[
-                    "flex h-6 w-6 items-center justify-center rounded-[5px] text-[10px] font-semibold tabular-nums transition-colors",
-                    CELL_STYLE[kind],
-                    DARK_FILL[kind] ? "text-white" : "text-slate-700",
-                    isToday ? "ring-2 ring-amber-400 ring-offset-1" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                >
-                  {day}
-                </div>
-              ))}
+              {month.days.map(({ iso, kind, isToday, day }) => {
+                const canRetry = Boolean(onRetryDate) && kind !== "collected";
+                const isRetrying = retryingDate === iso;
+                const sharedClass = [
+                  "flex h-6 w-6 items-center justify-center rounded-[5px] text-[10px] font-semibold tabular-nums transition-colors",
+                  CELL_STYLE[kind],
+                  DARK_FILL[kind] ? "text-white" : "text-slate-700",
+                  isToday ? "ring-2 ring-amber-400 ring-offset-1" : "",
+                  canRetry ? "cursor-pointer focus:outline-none focus:ring-2 focus:ring-brand-500" : "",
+                  isRetrying ? "animate-pulse ring-2 ring-brand-500 ring-offset-1" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+
+                return canRetry ? (
+                  <button
+                    key={iso}
+                    type="button"
+                    disabled={Boolean(retryingDate)}
+                    onClick={() => onRetryDate?.(iso)}
+                    title={cellTitle(iso, kind, dateStatuses, true)}
+                    aria-label={cellTitle(iso, kind, dateStatuses, true)}
+                    className={sharedClass}
+                  >
+                    {day}
+                  </button>
+                ) : (
+                  <div
+                    key={iso}
+                    title={cellTitle(iso, kind, dateStatuses, false)}
+                    className={sharedClass}
+                  >
+                    {day}
+                  </div>
+                );
+              })}
             </div>
           </div>
         ))}

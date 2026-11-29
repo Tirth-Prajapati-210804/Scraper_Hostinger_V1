@@ -312,7 +312,7 @@ async def test_update_honors_same_airline_only_toggle_off() -> None:
 
 
 @pytest.mark.asyncio
-async def test_update_keeps_collection_data_when_max_stops_changes() -> None:
+async def test_update_clears_collection_data_when_max_stops_changes() -> None:
     session = AsyncMock()
     session.commit = AsyncMock()
     session.refresh = AsyncMock()
@@ -353,11 +353,11 @@ async def test_update_keeps_collection_data_when_max_stops_changes() -> None:
 
     assert updated is group
     assert group.max_stops == 2
-    clear_mock.assert_not_awaited()
+    clear_mock.assert_awaited_once_with(session, group_id)
 
 
 @pytest.mark.asyncio
-async def test_update_allows_clearing_max_leg_duration() -> None:
+async def test_update_clears_collection_data_when_max_leg_duration_changes() -> None:
     session = AsyncMock()
     session.commit = AsyncMock()
     session.refresh = AsyncMock()
@@ -399,4 +399,55 @@ async def test_update_allows_clearing_max_leg_duration() -> None:
 
     assert updated is group
     assert group.max_leg_duration_minutes is None
+    clear_mock.assert_awaited_once_with(session, group_id)
+
+
+@pytest.mark.asyncio
+async def test_update_extending_window_keeps_existing_data_and_prunes_outside() -> None:
+    session = AsyncMock()
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+
+    group_id = uuid.uuid4()
+    group = RouteGroup(
+        id=group_id,
+        name="Canada to Vietnam",
+        destination_label="Vietnam",
+        destinations=["SGN"],
+        origins=["YVR"],
+        nights=10,
+        days_ahead=30,
+        sheet_name_map={"YVR": "YVR"},
+        special_sheets=[],
+        is_active=True,
+        market="us",
+        currency="USD",
+        max_stops=1,
+        same_airline_only=False,
+        start_date=None,
+        end_date=None,
+        trip_type="round_trip",
+        user_id=None,
+    )
+
+    with patch.object(route_group_service, "get_by_id", AsyncMock(return_value=group)):
+        with patch.object(
+            route_group_service,
+            "_clear_group_collection_data",
+            AsyncMock(),
+        ) as clear_mock:
+            with patch.object(
+                route_group_service,
+                "_prune_outside_window",
+                AsyncMock(),
+            ) as prune_mock:
+                updated = await route_group_service.update(
+                    session=session,
+                    group_id=group_id,
+                    data=RouteGroupUpdate(days_ahead=60),
+                )
+
+    assert updated is group
+    assert group.days_ahead == 60
     clear_mock.assert_not_awaited()
+    prune_mock.assert_awaited_once_with(session, group)

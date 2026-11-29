@@ -11,7 +11,6 @@ from app.providers.registry import ProviderRegistry
 def make_settings(**overrides) -> MagicMock:
     settings = MagicMock()
     settings.scrapedo_api_key = ""
-    settings.scrapedo_api_keys = ""
     settings.scrapedo_base_url = "https://api.scrape.do"
     settings.scrapedo_country_code = ""
     settings.scrapedo_super_proxy = True
@@ -36,11 +35,6 @@ def make_settings(**overrides) -> MagicMock:
     settings.provider_min_delay_seconds = 0.5
     for k, v in overrides.items():
         setattr(settings, k, v)
-    settings.get_scrapedo_keys = lambda: [
-        key
-        for key in [settings.scrapedo_api_key, *settings.scrapedo_api_keys.split(",")]
-        if isinstance(key, str) and key.strip()
-    ]
     settings.get_scrapingbee_keys = lambda: [
         key
         for key in [settings.scrapingbee_api_key, *settings.scrapingbee_api_keys.split(",")]
@@ -141,7 +135,10 @@ def test_kayak_security_block_cools_down_provider() -> None:
     registry = ProviderRegistry(make_settings(scrapingbee_api_key="bee-key"))
 
     registry.report_failure("scrapingbee", ProviderBlockedError("security check"))
+    registry.report_failure("scrapingbee", ProviderBlockedError("security check"))
+    assert len(registry.get_enabled()) == 1
 
+    registry.report_failure("scrapingbee", ProviderBlockedError("security check"))
     assert registry.get_enabled() == []
     assert registry.status()["scrapingbee"] == "blocked"
 
@@ -170,7 +167,8 @@ def test_scrapedo_key_creates_primary_scrapedo_provider() -> None:
 
 def test_scrapedo_failure_cools_down_provider() -> None:
     registry = ProviderRegistry(make_settings(scrapedo_api_key="sd-key-123"))
-    registry.report_failure("scrapedo", ProviderBlockedError("security check"))
+    for _ in range(3):
+        registry.report_failure("scrapedo", ProviderBlockedError("security check"))
     assert registry.get_enabled() == []
     assert registry.status()["scrapedo"] == "blocked"
     registry.report_success("scrapedo")
@@ -187,12 +185,11 @@ def test_scrapedo_settings_forwarded_to_provider() -> None:
             scrapedo_allow_mult_fallback=False,
         )
     )
-    pool = registry.get_enabled()[0]
-    inner = pool._providers[0]
-    assert inner._initial_poll_delay_seconds == 45.0
-    assert inner._poll_delay_seconds == 15.0
-    assert inner._max_polls == 1
-    assert inner._allow_mult_fallback is False
+    provider = registry.get_enabled()[0]
+    assert provider._initial_poll_delay_seconds == 45.0
+    assert provider._poll_delay_seconds == 15.0
+    assert provider._max_polls == 1
+    assert provider._allow_mult_fallback is False
 
 
 @pytest.mark.asyncio

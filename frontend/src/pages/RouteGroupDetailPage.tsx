@@ -1,8 +1,13 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
-import { resetGroupCaps, triggerGroupCollection } from "../api/collection";
+import {
+  getCollectionStatus,
+  resetGroupCaps,
+  triggerGroupCollection,
+  triggerGroupCollectionDate,
+} from "../api/collection";
 import { getErrorMessage } from "../api/client";
 import { fetchPrices, fetchPriceTrend } from "../api/prices";
 import {
@@ -28,6 +33,7 @@ import { Skeleton } from "../components/ui/Skeleton";
 import { Badge, Btn, Card, Icon, IconBtn, MiniStat } from "../components/ds";
 import { useToast } from "../context/ToastContext";
 import type { DailyPrice } from "../types/price";
+import { computeRunScope, CREDITS_PER_SEARCH } from "../utils/runScope";
 import { formatStopModeLabel } from "../utils/stopModes";
 import { formatFreshnessLabel } from "../utils/format";
 import { usePageTitle } from "../utils/usePageTitle";
@@ -64,8 +70,30 @@ function combinedCode(values: string[]): string {
 
 /** Reuse a collected fare's stable search URL for a missing date by swapping the
  *  date segment(s). Same approach as the Excel export so links stay consistent. */
-function swapSearchLinkDate(template: string | null, depart: string, ret: string): string | null {
+function swapSearchLinkDate(
+  template: string | null,
+  depart: string,
+  ret: string,
+  legOffsets?: number[] | null,
+): string | null {
   if (!template) return null;
+  if (legOffsets?.length) {
+    const queryIdx = template.indexOf("?");
+    const baseUrl = queryIdx >= 0 ? template.slice(0, queryIdx) : template;
+    const suffix = queryIdx >= 0 ? template.slice(queryIdx) : "";
+    let legIdx = 0;
+    const updated = baseUrl.split("/").map((seg) => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(seg) && legIdx < legOffsets.length) {
+        const shifted = addDaysIso(depart, legOffsets[legIdx]);
+        legIdx += 1;
+        return shifted;
+      }
+      return seg;
+    });
+    if (legIdx > 0) {
+      return `${updated.join("/")}${suffix}`;
+    }
+  }
   const dates = `${depart}/${ret}`;
   const swapped = template.replace(
     /(\/flights\/[^/]+\/)\d{4}-\d{2}-\d{2}(?:\/\d{4}-\d{2}-\d{2})?/,
@@ -86,15 +114,12 @@ export function RouteGroupDetailPage() {
   const [includeLinks, setIncludeLinks] = useState(false);
   const [triggering, setTriggering] = useState(false);
   const [confirmTrigger, setConfirmTrigger] = useState(false);
+  const [retryingDate, setRetryingDate] = useState<string | null>(null);
   const [resettingCaps, setResettingCaps] = useState(false);
   const [confirmResetCaps, setConfirmResetCaps] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [selectedOrigin, setSelectedOrigin] = useState<string>("");
-  const [allPrices, setAllPrices] = useState<DailyPrice[]>([]);
-  const [pricesLoading, setPricesLoading] = useState(false);
-  const [priceHasMore, setPriceHasMore] = useState(false);
-  const priceOffsetRef = useRef(0);
   const PRICE_PAGE = 100;
 
   const groupQuery = useQuery({
@@ -103,11 +128,18 @@ export function RouteGroupDetailPage() {
     enabled: !!id,
   });
 
+  const statusQuery = useQuery({
+    queryKey: ["collection-status"],
+    queryFn: getCollectionStatus,
+    refetchInterval: (query) => (query.state.data?.is_collecting ? 3_000 : 15_000),
+  });
+  const isCollecting = statusQuery.data?.is_collecting ?? false;
+
   const progressQuery = useQuery({
     queryKey: ["route-group-progress", id],
     queryFn: () => getRouteGroupProgress(id!),
     enabled: !!id,
-    refetchInterval: 10_000,
+    refetchInterval: isCollecting ? 4_000 : 30_000,
   });
 
   const group = groupQuery.data;
@@ -126,7 +158,10 @@ export function RouteGroupDetailPage() {
     group && group.destinations.length > 1
       ? group.destinations.map((d) => d.trim().toUpperCase()).filter(Boolean).join(",")
       : group?.destinations[0] || "";
-  const chainLegs = group?.trip_type === "multi_city" ? (group.multi_city_legs ?? null) : null;
+  const chainLegs = useMemo(
+    () => (group?.trip_type === "multi_city" ? (group.multi_city_legs ?? null) : null),
+    [group?.trip_type, group?.multi_city_legs],
+  );
   const returnOrigin =
     group?.trip_type === "multi_city"
       ? chainLegs?.length
@@ -139,6 +174,38 @@ export function RouteGroupDetailPage() {
   const effectiveNights = chainLegs?.length
     ? chainLegs.reduce((days, leg) => days + leg.nights_before, 0)
     : (group?.nights ?? 0);
+  const multiCityLegOffsets = useMemo<number[] | null>(() => {
+    if (!group || group.trip_type !== "multi_city") return null;
+    if (chainLegs?.length) {
+      const offsets = [0];
+      let running = 0;
+      for (const leg of chainLegs) {
+        running += leg.nights_before;
+        offsets.push(running);
+      }
+      return offsets;
+    }
+    return [0, group.nights];
+  }, [group, chainLegs]);
+
+  const pricesQuery = useInfiniteQuery({
+    queryKey: ["group-prices", id, activeOrigin],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      fetchPrices({
+        route_group_id: id!,
+        origin: activeOrigin || undefined,
+        limit: PRICE_PAGE,
+        offset: pageParam,
+      }),
+    getNextPageParam: (lastPage, allPages) =>
+      lastPage.length === PRICE_PAGE ? allPages.length * PRICE_PAGE : undefined,
+    enabled: Boolean(id && (!originOptions.length || activeOrigin)),
+  });
+
+  const allPrices = useMemo(() => pricesQuery.data?.pages.flat() ?? [], [pricesQuery.data]);
+  const priceHasMore = Boolean(pricesQuery.hasNextPage);
+  const pricesLoading = pricesQuery.isLoading || pricesQuery.isFetchingNextPage;
 
   // Show EVERY date in the travel window as a table row: collected fares as-is,
   // and missing dates as placeholder rows (Date/Route/Link populated, fare columns
@@ -149,7 +216,8 @@ export function RouteGroupDetailPage() {
     // Only fill the per-date calendar when a single origin is selected; "All
     // origins" (selectedOrigin === "") mixes routes, so gap-filling is ambiguous.
     if (!group || !selectedOrigin || !activeOrigin) return allPrices;
-    const windowDates = enumerateDates(group.start_date, group.end_date);
+    const windowEnd = progressQuery.data?.effective_end_date ?? group.end_date;
+    const windowDates = enumerateDates(group.start_date, windowEnd);
     if (!windowDates.length || priceHasMore) return allPrices;
 
     const byDate = new Map(allPrices.map((p) => [p.depart_date, p]));
@@ -168,7 +236,12 @@ export function RouteGroupDetailPage() {
         price: NaN,
         currency: group.currency,
         provider: "",
-        deep_link: swapSearchLinkDate(template, d, addDaysIso(d, effectiveNights)),
+        deep_link: swapSearchLinkDate(
+          template,
+          d,
+          addDaysIso(d, effectiveNights),
+          multiCityLegOffsets,
+        ),
         stops: null,
         stop_label: null,
         duration_minutes: null,
@@ -176,7 +249,17 @@ export function RouteGroupDetailPage() {
         _missing: true,
       } satisfies DailyPrice;
     });
-  }, [group, selectedOrigin, activeOrigin, allPrices, priceHasMore, effectiveNights, destForQuery]);
+  }, [
+    group,
+    selectedOrigin,
+    activeOrigin,
+    allPrices,
+    progressQuery.data?.effective_end_date,
+    priceHasMore,
+    effectiveNights,
+    multiCityLegOffsets,
+    destForQuery,
+  ]);
 
   const trendQuery = useQuery({
     queryKey: ["price-trend", id, originForQuery, destForQuery],
@@ -185,28 +268,16 @@ export function RouteGroupDetailPage() {
     enabled: !!originForQuery && !!destForQuery,
   });
 
-  const loadPrices = useCallback(
-    async (origin: string, newOffset: number) => {
-      if (!id) return;
-      setPricesLoading(true);
-      try {
-        const data = await fetchPrices({
-          route_group_id: id,
-          origin: origin || undefined,
-          limit: PRICE_PAGE,
-          offset: newOffset,
-        });
-        setAllPrices((prev) => (newOffset === 0 ? data : [...prev, ...data]));
-        setPriceHasMore(data.length === PRICE_PAGE);
-        priceOffsetRef.current = newOffset;
-      } finally {
-        setPricesLoading(false);
-      }
-    },
-    [id],
-  );
-
-  const priceOriginRef = useRef("");
+  const wasCollecting = useRef(isCollecting);
+  useEffect(() => {
+    if (wasCollecting.current && !isCollecting && id) {
+      qc.invalidateQueries({ queryKey: ["route-group-progress", id] });
+      qc.invalidateQueries({ queryKey: ["group-prices", id] });
+      qc.invalidateQueries({ queryKey: ["price-trend", id] });
+      qc.invalidateQueries({ queryKey: ["scrape-health-logs", id] });
+    }
+    wasCollecting.current = isCollecting;
+  }, [isCollecting, id, qc]);
 
   useEffect(() => {
     if (!originOptions.length) return;
@@ -215,19 +286,38 @@ export function RouteGroupDetailPage() {
     }
   }, [originOptions, selectedOrigin]);
 
-  useEffect(() => {
-    if (!id || !originOptions.length || !activeOrigin) return;
-    if (priceOriginRef.current === activeOrigin) return;
+  const handlePriceLoadMore = useCallback(() => {
+    if (pricesQuery.hasNextPage && !pricesQuery.isFetchingNextPage) {
+      void pricesQuery.fetchNextPage();
+    }
+  }, [pricesQuery]);
 
-    priceOriginRef.current = activeOrigin;
-    setAllPrices([]);
-    void loadPrices(activeOrigin, 0);
-  }, [activeOrigin, originOptions, id, loadPrices]);
-
-  const handlePriceLoadMore = useCallback(
-    () => loadPrices(activeOrigin, priceOffsetRef.current + PRICE_PAGE),
-    [activeOrigin, loadPrices],
-  );
+  const triggerScopeEstimate = useMemo(() => {
+    if (!group) return null;
+    const endIso = progressQuery.data?.effective_end_date ?? group.end_date ?? "";
+    const scope = computeRunScope({
+      tripType: group.trip_type === "multi_city" ? "multicity" : "roundtrip",
+      originCount: group.origins.length,
+      destinationCount: group.destinations.length,
+      legs: (group.multi_city_legs ?? []).map((leg) => ({
+        origin: leg.origin,
+        destination: leg.destination ?? "",
+      })),
+      startDate: group.start_date ?? "",
+      endDate: endIso,
+    });
+    const collectedDates = progressQuery.data?.scraped_dates.length ?? 0;
+    const missingDates =
+      scope.dates != null ? Math.max(0, scope.dates - collectedDates) : null;
+    const remainingSearches =
+      missingDates != null ? missingDates * scope.perDate : scope.total;
+    return {
+      missingDates,
+      remainingSearches,
+      estimatedCredits:
+        remainingSearches != null ? remainingSearches * CREDITS_PER_SEARCH : null,
+    };
+  }, [group, progressQuery.data?.effective_end_date, progressQuery.data?.scraped_dates.length]);
 
   usePageTitle(group?.name ?? "Route Group");
 
@@ -251,14 +341,37 @@ export function RouteGroupDetailPage() {
     setConfirmTrigger(false);
     setTriggering(true);
     try {
-      await triggerGroupCollection(id);
-      showToast("Collection triggered successfully", "success");
+      const res = await triggerGroupCollection(id);
+      if (res.status === "already_running") {
+        showToast("Collection is already running", "info");
+      } else {
+        showToast("Collection triggered successfully", "success");
+      }
       qc.invalidateQueries({ queryKey: ["collection-status"] });
       qc.invalidateQueries({ queryKey: ["route-group-progress", id] });
     } catch (err) {
       showToast(getErrorMessage(err, "Failed to trigger collection"), "error");
     } finally {
       setTriggering(false);
+    }
+  }
+
+  async function handleRetryDate(iso: string) {
+    if (!id) return;
+    setRetryingDate(iso);
+    try {
+      const res = await triggerGroupCollectionDate(id, iso);
+      if (res.status === "already_running") {
+        showToast("Collection is already running", "info");
+      } else {
+        showToast(`Queued scrape for ${iso}`, "success");
+      }
+      qc.invalidateQueries({ queryKey: ["collection-status"] });
+      qc.invalidateQueries({ queryKey: ["route-group-progress", id] });
+    } catch (err) {
+      showToast(getErrorMessage(err, `Failed to retry ${iso}`), "error");
+    } finally {
+      setRetryingDate(null);
     }
   }
 
@@ -349,16 +462,19 @@ export function RouteGroupDetailPage() {
                 {formatFreshnessLabel(progressQuery.data?.last_scraped_at ?? null)}
               </p>
             </div>
-            <Badge tone={group.is_active ? "success" : "neutral"} dot>
-              {group.is_active ? "Active" : "Inactive"}
-            </Badge>
+            <div className="ds-row ds-gap-2">
+              <Badge tone="neutral">{group.market.toUpperCase()}</Badge>
+              <Badge tone={group.is_active ? "success" : "neutral"} dot>
+                {group.is_active ? "Active" : "Inactive"}
+              </Badge>
+            </div>
           </div>
 
           <div
             className="mt-5 grid min-w-0 grid-cols-2 gap-2 lg:grid-cols-4 xl:grid-cols-7"
             style={{ borderTop: "1px solid var(--border)", paddingTop: 18 }}
           >
-            <MiniStat icon="calendar" k="Nights" v={group.nights} />
+            <MiniStat icon="calendar" k="Nights" v={effectiveNights} />
             <MiniStat icon="activity" k="Days Ahead" v={group.days_ahead} />
             <MiniStat icon="globe" k="Currency" v={group.currency} />
             <MiniStat icon="swap" k="Stops" v={formatStopModeLabel(group.max_stops)} />
@@ -440,6 +556,9 @@ export function RouteGroupDetailPage() {
               progress={progressQuery.data}
               windowStart={group.start_date}
               windowEnd={group.end_date}
+              effectiveEndDate={progressQuery.data.effective_end_date ?? group.end_date}
+              onRetryDate={handleRetryDate}
+              retryingDate={retryingDate}
             />
           ) : (
             <p style={{ fontSize: 14, color: "var(--muted)" }}>No data collected yet. Trigger a collection to start.</p>
@@ -490,7 +609,7 @@ export function RouteGroupDetailPage() {
               {group.trip_type === "multi_city" && returnOrigin ? (
                 <p className="break-words" style={{ marginTop: 4, fontSize: 12, color: "var(--muted)" }}>
                   Each row is one full itinerary fare for {group.origins[0]} -&gt; {group.destinations[0]} and{" "}
-                  {returnOrigin} -&gt; {group.origins[0]} after {group.nights} nights.
+                  {returnOrigin} -&gt; {group.origins[0]} over {effectiveNights} nights.
                 </p>
               ) : null}
             </div>
@@ -573,6 +692,17 @@ export function RouteGroupDetailPage() {
               <p style={{ marginTop: 8, fontSize: 14, color: "var(--text-soft)" }}>
                 This will start a collection run for missing dates in <span style={{ fontWeight: 500 }}>{group.name}</span>.
               </p>
+              {triggerScopeEstimate?.remainingSearches != null &&
+              triggerScopeEstimate?.estimatedCredits != null ? (
+                <p style={{ marginTop: 8, fontSize: 13, color: "var(--muted)" }}>
+                  {triggerScopeEstimate.missingDates != null
+                    ? `${triggerScopeEstimate.missingDates.toLocaleString()} uncollected date(s) · `
+                    : ""}
+                  ~{triggerScopeEstimate.remainingSearches.toLocaleString()} search
+                  {triggerScopeEstimate.remainingSearches === 1 ? "" : "es"} (~
+                  {triggerScopeEstimate.estimatedCredits.toLocaleString()} credits)
+                </p>
+              ) : null}
               <div className="ds-row ds-gap-2" style={{ marginTop: 20, justifyContent: "flex-end" }}>
                 <Button variant="secondary" onClick={() => setConfirmTrigger(false)}>
                   Cancel

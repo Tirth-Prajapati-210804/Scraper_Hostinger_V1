@@ -40,6 +40,7 @@ import {
 import { Skeleton } from "../components/ui/Skeleton";
 import { useToast } from "../context/ToastContext";
 import type { RouteGroup } from "../types/route-group";
+import { getVisibleRunErrors } from "../utils/errors";
 import { formatDisplayDateTime, formatNumber } from "../utils/format";
 import { usePageTitle } from "../utils/usePageTitle";
 
@@ -130,16 +131,16 @@ export function DashboardPage() {
 
           if (last.status === "completed") {
             const errors = last.routes_failed ?? 0;
-            const success = last.routes_success ?? 0;
+            const datesScraped = last.dates_scraped ?? 0;
 
             if (errors > 0) {
               showToast(
-                `Collection finished - ${success} prices collected, ${errors} route(s) failed.`,
+                `Collection finished - ${datesScraped} date-routes collected, ${errors} failed.`,
                 "error",
               );
             } else {
               showToast(
-                `Collection finished - ${success} prices collected successfully.`,
+                `Collection finished - ${datesScraped} date-routes collected successfully.`,
                 "success",
               );
             }
@@ -148,7 +149,14 @@ export function DashboardPage() {
           } else if (last.status === "partial") {
             showToast("Collection finished with missing fare dates. Scheduler will retry the gaps automatically.", "error");
           } else if (last.status === "failed") {
-            showToast("Collection failed. Check Collection Logs for details.", "error");
+            const visibleErrors = getVisibleRunErrors(last.errors);
+            const firstErr = visibleErrors[0];
+            showToast(
+              typeof firstErr === "string" && firstErr.trim()
+                ? `Collection failed: ${firstErr}`
+                : "Collection failed. Check Collection Logs for details.",
+              "error",
+            );
           }
 
           qc.invalidateQueries({ queryKey: ["stats"] });
@@ -273,15 +281,12 @@ export function DashboardPage() {
     <ErrorBoundary>
       <div className="stack-6">
         <PageHeader eyebrow="Dashboard" title="Flight Scraper Overview">
-          <StatusChip tone="ok" dot>
-            {isCollecting || (health?.scheduler_running ?? false) ? "Scheduler Running" : "Scheduler Idle"}
+          <StatusChip tone={isCollecting ? "info" : (health?.scheduler_running ?? false) ? "ok" : "warn"} dot>
+            {isCollecting ? "Collecting" : (health?.scheduler_running ?? false) ? "Scheduler Active" : "Scheduler Off"}
           </StatusChip>
           <StatusChip tone="info" icon="database">
             {health?.database_status === "ok" ? "DB ok" : "DB check"}
           </StatusChip>
-          <Btn variant="secondary" size="sm" icon="plus" onClick={() => setCreateOpen(true)}>
-            New group
-          </Btn>
           {isCollecting ? (
             <Btn variant="danger" size="sm" icon="square" onClick={() => stopMut.mutate()} loading={stopMut.isPending}>
               Stop
@@ -354,7 +359,7 @@ export function DashboardPage() {
                 <StatCard
                   label="Last Run"
                   value={lastRunDisplay.date}
-                  subtitle={lastRunDisplay.time ? `Completed at ${lastRunDisplay.time}` : undefined}
+                  subtitle={lastRunDisplay.time ? `Started at ${lastRunDisplay.time}` : undefined}
                   valueClassName="text-[24px] tracking-[-0.02em]"
                   icon={Activity}
                 />
@@ -440,7 +445,7 @@ function DashboardGroupRow({ group }: { group: RouteGroup }) {
   const progressQuery = useQuery({
     queryKey: ["route-group-progress", group.id],
     queryFn: () => getRouteGroupProgress(group.id),
-    refetchInterval: 10_000,
+    staleTime: 30_000,
   });
 
   const progress = progressQuery.data;
@@ -471,8 +476,12 @@ function DashboardGroupRow({ group }: { group: RouteGroup }) {
     setTriggering(true);
 
     try {
-      await triggerGroupCollection(group.id);
-      showToast("Collection triggered successfully", "success");
+      const res = await triggerGroupCollection(group.id);
+      if (res.status === "already_running") {
+        showToast("Collection is already running", "info");
+      } else {
+        showToast("Collection triggered successfully", "success");
+      }
       qc.invalidateQueries({ queryKey: ["collection-status"] });
       qc.invalidateQueries({ queryKey: ["route-group-progress", group.id] });
     } catch (err) {

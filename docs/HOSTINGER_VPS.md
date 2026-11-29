@@ -5,14 +5,14 @@ This project is VPS-ready with Docker Compose. The simplest path is:
 - keep the frontend on Vercel and move only the backend + database to the VPS, or
 - run the full stack with Docker Compose on the VPS
 
-For this repo, Docker Compose is the safest path. Production collection is ScrapingBee-only and ScrapingBee scrapes live KAYAK result pages.
+For this repo, Docker Compose is the safest path. Production collection uses **Scrape.do** (KAYAK Poll transport) as the primary provider, with **ScrapingBee** kept configured as a fallback.
 
 ## Recommended VPS size
 
 Minimum practical size for this scraper:
 
 - `4 GB RAM` if usage is light
-- `8 GB RAM` recommended for multi-city ScrapingBee runs
+- `8 GB RAM` recommended for concurrent multi-city runs
 
 ## Files used
 
@@ -77,20 +77,18 @@ Set these values before starting:
 - `JWT_SECRET_KEY`
 - `ADMIN_EMAIL`
 - `ADMIN_PASSWORD`
-- `SCRAPINGBEE_API_KEY`
+- `SCRAPEDO_API_KEY` (single Scrape.do API token)
+- `SCRAPINGBEE_API_KEY` (optional fallback key)
 - `CORS_ORIGINS`
 - `ALLOWED_HOSTS`
 - `PROVIDER_CONCURRENCY_LIMIT`
 
 Important:
 
-- ScrapingBee is the only production provider.
-- The scraper collects from KAYAK pages through ScrapingBee.
-- Use only one ScrapingBee key source if possible.
-- Prefer `SCRAPINGBEE_API_KEY` for a single key.
-- Leave `SCRAPINGBEE_API_KEYS` empty unless you intentionally want a key pool.
-- Leave `SCRAPINGBEE_COUNTRY_CODE` blank in production so each route group's market selects the KAYAK locale and proxy country.
-- Start with `PROVIDER_CONCURRENCY_LIMIT=3`, `SCRAPE_ROUTE_PARALLELISM=3`, and `SCRAPE_BATCH_SIZE=1`; this runs one search per active group across up to three groups.
+- Scrape.do is the primary provider (`SCRAPEDO_ENABLED=true`, `SCRAPEDO_MODE=kayak_poll`).
+- ScrapingBee remains available as an automatic fallback if `SCRAPINGBEE_API_KEY` is configured.
+- Leave `SCRAPEDO_COUNTRY_CODE` and `SCRAPINGBEE_COUNTRY_CODE` blank in production so each route group's market selects the KAYAK locale and proxy country.
+- Credit protection defaults: `SCRAPE_MAX_ERROR_ATTEMPTS=1` (1 failed retry before skipping a date), `SCRAPE_ERROR_CAP_SINCE` (only counts failures after the rollover timestamp), `SCRAPE_MAX_DAYS_AHEAD=325` (KAYAK's live schedule horizon), and automatic run halt after 3 consecutive KAYAK security checks (`ProviderBlockedError`).
 
 ## 4. Start the stack
 
@@ -116,7 +114,12 @@ curl http://localhost/health/ready
 
 ## 6. Daily management
 
-You do not need to manage it manually every day if setup is stable.
+For code updates:
+
+```bash
+git pull
+docker compose --env-file .env.hostinger -f docker-compose.yml -f docker-compose.hostinger.yml up -d --build
+```
 
 Typical commands:
 
@@ -124,15 +127,6 @@ Typical commands:
 docker compose --env-file .env.hostinger -f docker-compose.yml -f docker-compose.hostinger.yml ps
 docker compose --env-file .env.hostinger -f docker-compose.yml -f docker-compose.hostinger.yml logs -f backend
 docker compose --env-file .env.hostinger -f docker-compose.yml -f docker-compose.hostinger.yml restart backend
-docker compose --env-file .env.hostinger -f docker-compose.yml -f docker-compose.hostinger.yml up -d --build
-git pull
-```
-
-For code updates:
-
-```bash
-git pull
-docker compose --env-file .env.hostinger -f docker-compose.yml -f docker-compose.hostinger.yml up -d --build
 ```
 
 ## 7. SSL / domain
@@ -143,46 +137,18 @@ Best practical setup:
 - put Cloudflare in front, or
 - use Hostinger DNS + reverse proxy SSL if available
 
-If you want HTTPS directly on the VPS, the clean next step is to add Caddy or Nginx Proxy Manager in front of the frontend/backend containers.
+## 8. Recommended live settings on VPS
 
-## 8. Suggested deployment model
-
-Best low-cost model for this project:
-
-- frontend stays on Vercel
-- backend + database move to Hostinger VPS
-
-Why:
-
-- easier frontend deploys
-- backend gets proper RAM
-- scheduler and scraping become more stable
-
-## 9. Important operational notes
-
-- Render free instance OOM was a hosting limitation, not only an app bug.
-- Multi-city scraping is memory heavier than one-way or round-trip.
-- Keep provider concurrency conservative on first VPS deployment.
-- Keep the app running with Docker restart policies; if the VPS or container restarts, the backend scheduler starts again automatically.
-- After migration, test:
-  - login
-  - route group creation
-  - trigger scrape
-  - export
-  - scheduler run
-
-## 10. Recommended first live settings on VPS
-
+- `SCRAPEDO_ENABLED=true`
+- `SCRAPEDO_MODE=kayak_poll`
+- `SCRAPEDO_TIMEOUT_SECONDS=120`
+- `SCRAPE_MAX_ERROR_ATTEMPTS=1`
+- `SCRAPE_ERROR_CAP_SINCE=2026-11-28T00:00:00Z`
+- `SCRAPE_MAX_DAYS_AHEAD=325`
 - `PROVIDER_TIMEOUT_SECONDS=175`
 - `PROVIDER_MAX_RETRIES=1`
-- `JWT_ACCESS_TOKEN_EXPIRE_MINUTES=525600`
 - `PROVIDER_CONCURRENCY_LIMIT=3`
 - `PROVIDER_MIN_DELAY_SECONDS=1.0`
 - `SCRAPE_BATCH_SIZE=1`
 - `SCRAPE_ROUTE_PARALLELISM=3`
 - `SCRAPE_DELAY_SECONDS=1.0`
-- `SCRAPINGBEE_PREMIUM_PROXY=false`
-- `SCRAPINGBEE_STEALTH_PROXY=true`
-- `SCRAPINGBEE_KAYAK_HOMEPAGE_EXTRACT=false`
-- `SCRAPINGBEE_KAYAK_RESULT_WAIT_MS=30000`
-- `SCRAPINGBEE_COUNTRY_CODE=`

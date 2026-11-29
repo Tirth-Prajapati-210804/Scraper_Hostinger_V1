@@ -45,8 +45,8 @@ async def test_get_scrapedo_credits_parses_info_and_uses_cache(
 
     monkeypatch.setattr(provider_credits_service.httpx, "AsyncClient", MockAsyncClient)
 
-    first = await get_scrapedo_credits(["sd-key-1"])
-    second = await get_scrapedo_credits(["sd-key-1"])
+    first = await get_scrapedo_credits("sd-key-1")
+    second = await get_scrapedo_credits("sd-key-1")
 
     assert calls == 1
     assert first.available is True
@@ -64,10 +64,8 @@ async def test_get_active_provider_credits_prefers_scrapedo(
     provider_credits_service._scrapedo_cache.clear()
 
     class MockSettings:
+        scrapedo_api_key = "sd-key"
         scrapedo_base_url = "https://api.scrape.do"
-
-        def get_scrapedo_keys(self) -> list[str]:
-            return ["sd-key"]
 
         def get_scrapingbee_keys(self) -> list[str]:
             return ["sb-key"]

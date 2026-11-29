@@ -188,3 +188,14 @@ def test_multi_city_export_handles_combined_origin_four_leg_itinerary() -> None:
     assert sheet["H2"].value == "3h 30m / 6h 0m / 1h 20m / 6h 30m"
     assert sheet["I2"].value == 410
     assert sheet["J2"].value == "https://example.com/flights"
+
+
+def test_multi_city_na_link_shifts_all_leg_dates() -> None:
+    from app.services.export_service import _na_verification_link
+
+    template = "https://www.kayak.co.uk/flights/LON-KEF/2026-07-01/KEF-YYZ/2026-07-03/NYC-LON/2026-07-08?sort=price_a"
+    shifted = _na_verification_link(template, date(2026, 8, 10), None, leg_offsets=[0, 2, 7])
+    assert (
+        shifted
+        == "https://www.kayak.co.uk/flights/LON-KEF/2026-08-10/KEF-YYZ/2026-08-12/NYC-LON/2026-08-17?sort=price_a"
+    )

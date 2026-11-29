@@ -19,6 +19,7 @@ _SCRAPEDO_DEFAULT_BASE_URL = "https://api.scrape.do"
 # never trip 429 rate limits.
 _SCRAPEDO_CACHE_TTL_SECONDS = 20.0
 _scrapedo_cache: dict[str, tuple[float, ProviderCredits]] = {}
+_scrapedo_lock = asyncio.Lock()
 
 
 async def _fetch_scrapingbee_one(client: httpx.AsyncClient, api_key: str) -> tuple[int, int] | None:
@@ -78,54 +79,53 @@ async def get_provider_credits(api_keys: list[str]) -> ProviderCredits:
 
 
 async def get_scrapedo_credits(
-    api_keys: list[str],
+    api_key: str,
     *,
     base_url: str = _SCRAPEDO_DEFAULT_BASE_URL,
 ) -> ProviderCredits:
-    """Sum live Scrape.do monthly credits across configured keys via `/info`."""
-    if not api_keys:
+    """Fetch live Scrape.do monthly credits for the configured key via `/info`."""
+    cleaned_key = api_key.strip()
+    if not cleaned_key:
         return ProviderCredits(available=False)
 
     cleaned_base = (base_url or _SCRAPEDO_DEFAULT_BASE_URL).rstrip("/")
     info_url = f"{cleaned_base}/info"
-    cache_key = f"{info_url}:{'|'.join(api_keys)}"
+    cache_key = f"{info_url}:{cleaned_key}"
     now = monotonic()
     cached = _scrapedo_cache.get(cache_key)
     if cached is not None and (now - cached[0]) < _SCRAPEDO_CACHE_TTL_SECONDS:
         return cached[1]
 
-    async with httpx.AsyncClient(timeout=8.0) as client:
-        tasks = [_fetch_scrapedo_one(client, key, info_url) for key in api_keys]
-        results = await asyncio.gather(*tasks)
+    async with _scrapedo_lock:
+        now = monotonic()
+        cached = _scrapedo_cache.get(cache_key)
+        if cached is not None and (now - cached[0]) < _SCRAPEDO_CACHE_TTL_SECONDS:
+            return cached[1]
 
-    ok = [r for r in results if r is not None]
-    if not ok:
-        return ProviderCredits(available=False, provider="scrapedo")
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            result = await _fetch_scrapedo_one(client, cleaned_key, info_url)
 
-    max_total = sum(r[0] for r in ok)
-    used_total = sum(r[1] for r in ok)
-    remaining_total = sum(r[2] for r in ok)
-    credits = ProviderCredits(
-        available=True,
-        provider="scrapedo",
-        max_credits=max_total,
-        used_credits=used_total,
-        remaining_credits=remaining_total,
-    )
-    _scrapedo_cache[cache_key] = (now, credits)
-    return credits
+        if result is None:
+            return ProviderCredits(available=False, provider="scrapedo")
+
+        max_total, used_total, remaining_total = result
+        credits = ProviderCredits(
+            available=True,
+            provider="scrapedo",
+            max_credits=max_total,
+            used_credits=used_total,
+            remaining_credits=remaining_total,
+        )
+        _scrapedo_cache[cache_key] = (now, credits)
+        return credits
 
 
 async def get_active_provider_credits(settings) -> ProviderCredits:
     """Fetch credits for the primary configured provider (Scrape.do first, else ScrapingBee)."""
-    scrapedo_keys = (
-        settings.get_scrapedo_keys()
-        if callable(getattr(settings, "get_scrapedo_keys", None))
-        else []
-    )
-    if scrapedo_keys:
+    scrapedo_key = str(getattr(settings, "scrapedo_api_key", "") or "").strip()
+    if scrapedo_key:
         return await get_scrapedo_credits(
-            scrapedo_keys,
+            scrapedo_key,
             base_url=getattr(settings, "scrapedo_base_url", _SCRAPEDO_DEFAULT_BASE_URL),
         )
     scrapingbee_keys = settings.get_scrapingbee_keys()

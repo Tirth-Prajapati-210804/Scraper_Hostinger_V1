@@ -139,7 +139,7 @@ export function AirportInput({ value, onChange, placeholder, allowEmpty = false,
 
   function handleBlur() {
     window.setTimeout(() => setOpen(false), 120);
-    if (trimmedDraft && !showSuggestions) {
+    if (trimmedDraft) {
       tryAddDraft();
     }
   }

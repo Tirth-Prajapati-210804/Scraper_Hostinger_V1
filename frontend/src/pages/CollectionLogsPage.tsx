@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, AlertTriangle, ChevronDown, ChevronUp, Square } from "lucide-react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import {
@@ -9,19 +9,22 @@ import {
   stopCollection,
 } from "../api/collection";
 import { listRouteGroups } from "../api/route-groups";
-
 import { CollectionRunsTable } from "../components/CollectionRunsTable";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { ScrapeLogsTable } from "../components/ScrapeLogsTable";
-
-import { Button } from "../components/ui/Button";
-import { Card } from "../components/ui/Card";
+import {
+  Banner,
+  Btn,
+  Card,
+  Icon,
+  PageHeader,
+  SectionHead,
+  StatusChip,
+} from "../components/ds";
 import { Select } from "../components/ui/Select";
-
 import { useToast } from "../context/ToastContext";
-
 import type { ScrapeLogEntry } from "../types/price";
-import { formatRunError } from "../utils/errors";
+import { formatRunError, getVisibleRunErrors } from "../utils/errors";
 import { usePageTitle } from "../utils/usePageTitle";
 
 export function CollectionLogsPage() {
@@ -100,15 +103,19 @@ export function CollectionLogsPage() {
   const isCollecting = statusQuery.data?.is_collecting ?? false;
   const last = runsQuery.data?.[0];
   const lastIsPartial = last?.status === "partial";
+  const lastVisibleErrors = useMemo(
+    () => (last?.status === "running" ? [] : getVisibleRunErrors(last?.errors)),
+    [last?.status, last?.errors],
+  );
+
   // Hide "did nothing" runs: a scheduler tick with no active groups / nothing to
-  // scrape produces a 0/0 run with no errors -- noise. Keep runs that scraped
-  // something, reported errors, or are still running.
+  // scrape produces a 0/0 run with no errors -- noise.
   const meaningfulRuns = useMemo(
     () =>
       (runsQuery.data ?? []).filter(
         (run) =>
           run.routes_total > 0 ||
-          (run.errors?.length ?? 0) > 0 ||
+          getVisibleRunErrors(run.errors).length > 0 ||
           run.status === "running",
       ),
     [runsQuery.data],
@@ -118,80 +125,84 @@ export function CollectionLogsPage() {
 
   return (
     <ErrorBoundary>
-      <div className="space-y-6">
-        <section className="rounded-[30px] border border-slate-200 bg-white px-6 py-5 shadow-[0_18px_50px_-38px_rgba(15,23,42,0.45)]">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
-                Operations
-              </p>
-              <h1 className="mt-1 text-3xl font-bold text-slate-950">Collection Logs</h1>
-              <p className="mt-2 text-sm text-slate-500">
-                Review collection runs, failures, and scrape activity.
-              </p>
-            </div>
-
-            {isCollecting ? (
-              <div className="flex items-center gap-2">
-                <div className="inline-flex items-center gap-2 rounded-full border border-brand-200 bg-brand-50 px-3 py-2 text-xs font-medium text-brand-700">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-brand-500" />
-                  Running
-                </div>
-                <Button variant="danger" size="sm" onClick={() => stopMut.mutate()} loading={stopMut.isPending}>
-                  <Square className="h-3.5 w-3.5" />
-                  Stop
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        </section>
+      <div className="stack-6">
+        <PageHeader
+          eyebrow="Operations"
+          title="Collection Logs"
+          subtitle="Review collection runs, credit consumption, failures, and scrape activity."
+        >
+          {isCollecting ? (
+            <>
+              <StatusChip tone="info" dot>
+                Running
+              </StatusChip>
+              <Btn
+                variant="danger"
+                size="sm"
+                icon="square"
+                onClick={() => stopMut.mutate()}
+                loading={stopMut.isPending}
+              >
+                Stop
+              </Btn>
+            </>
+          ) : (
+            <StatusChip tone="ok" dot>
+              Idle
+            </StatusChip>
+          )}
+        </PageHeader>
 
         {statusQuery.isError ? (
-          <InlineError text="Failed to load collection status." />
+          <Banner tone="danger" title="Status unavailable">
+            Failed to load collection status.
+          </Banner>
         ) : null}
 
         {runsQuery.isError ? (
-          <InlineError text="Failed to load collection runs." />
+          <Banner tone="danger" title="Runs unavailable">
+            Failed to load collection runs.
+          </Banner>
         ) : null}
 
         {logsQuery.isError ? (
-          <InlineError text="Failed to load scrape logs." />
+          <Banner tone="danger" title="Logs unavailable">
+            Failed to load scrape logs.
+          </Banner>
         ) : null}
 
-        {last?.errors?.length ? (
-          <div
-            className={`rounded-[20px] border px-4 py-3 ${
-              lastIsPartial ? "border-amber-200 bg-amber-50" : "border-red-200 bg-red-50"
-            }`}
+        {lastVisibleErrors.length ? (
+          <Banner
+            tone={lastIsPartial ? "warn" : "danger"}
+            title={
+              lastIsPartial
+                ? "Some dates still need flights"
+                : `Collection ran into ${lastVisibleErrors.length} issue(s)`
+            }
           >
-            <div className="flex items-start gap-3">
-              <AlertTriangle className={`mt-0.5 h-4 w-4 ${lastIsPartial ? "text-amber-600" : "text-red-600"}`} />
-              <div>
-                <p className={`text-sm font-semibold ${lastIsPartial ? "text-amber-800" : "text-red-800"}`}>
-                  {lastIsPartial
-                    ? "Some dates still need flights"
-                    : `Collection ran into ${last.errors.length} issue(s)`}
-                </p>
-                <ul className={`mt-1 space-y-1 text-xs ${lastIsPartial ? "text-amber-700" : "text-red-700"}`}>
-                  {last.errors.slice(0, 5).map((error, index) => {
-                    const { label, detail } = formatRunError(error);
-                    return (
-                      <li key={index} title={detail}>
-                        {label}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            </div>
-          </div>
+            <ul style={{ marginTop: 4, paddingLeft: 16, listStyle: "disc" }}>
+              {lastVisibleErrors.slice(0, 5).map((error, index) => {
+                const { label, detail } = formatRunError(error);
+                return (
+                  <li key={index} title={detail}>
+                    {label}
+                  </li>
+                );
+              })}
+            </ul>
+          </Banner>
         ) : null}
 
-        <Card className="space-y-4 p-5">
-          <div className="flex items-center gap-2">
-            <Activity className="h-4 w-4 text-slate-500" />
-            <h2 className="text-[15px] font-semibold text-slate-900">Collection Runs</h2>
-          </div>
+        <Card>
+          <SectionHead
+            title={
+              <span className="ds-row ds-gap-2">
+                <Icon name="activity" size={16} />
+                Collection Runs
+              </span>
+            }
+            sub={`${visibleRunRows.length} of ${meaningfulRuns.length} runs shown`}
+          />
           <CollectionRunsTable
             runs={visibleRunRows}
             isLoading={runsQuery.isLoading}
@@ -199,40 +210,40 @@ export function CollectionLogsPage() {
             stopping={stopMut.isPending}
           />
           {meaningfulRuns.length > 5 ? (
-            <div className="flex justify-end pt-2">
+            <div className="ds-row" style={{ justifyContent: "flex-end", marginTop: 12 }}>
               {visibleRuns < meaningfulRuns.length ? (
-                <Button
+                <Btn
                   type="button"
                   variant="secondary"
                   size="sm"
                   onClick={() => setVisibleRuns((current) => current + 5)}
-                  className="rounded-2xl"
                 >
                   <ChevronDown className="h-4 w-4" />
                   Show more
-                </Button>
+                </Btn>
               ) : (
-                <Button
+                <Btn
                   type="button"
                   variant="secondary"
                   size="sm"
                   onClick={() => setVisibleRuns(5)}
-                  className="rounded-2xl"
                 >
                   <ChevronUp className="h-4 w-4" />
                   Show less
-                </Button>
+                </Btn>
               )}
             </div>
           ) : null}
         </Card>
 
-        <Card className="space-y-4 p-0 overflow-hidden">
-          <div className="border-b border-slate-200 px-6 py-5">
+        <Card pad0 className="overflow-hidden">
+          <div style={{ borderBottom: "1px solid var(--border)", padding: "18px 20px" }}>
             <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
               <div className="min-w-0">
-                <h2 className="text-[15px] font-semibold text-slate-900">Recent Scrape Logs</h2>
-                <p className="text-sm text-slate-500">
+                <h2 style={{ fontSize: 15, fontWeight: 600, color: "var(--ink)" }}>
+                  Recent Scrape Logs
+                </h2>
+                <p style={{ marginTop: 2, fontSize: 12.5, color: "var(--muted)" }}>
                   Showing {Math.min(visibleLogRows.length, filteredLogs.length)} of {filteredLogs.length} entries
                 </p>
               </div>
@@ -292,39 +303,37 @@ export function CollectionLogsPage() {
             </div>
 
             {(logsQuery.data?.length ?? 0) !== filteredLogs.length ? (
-              <p className="mt-3 text-xs text-slate-400">
+              <p style={{ marginTop: 10, fontSize: 12, color: "var(--muted)" }}>
                 {filteredLogs.length} / {logsQuery.data?.length ?? 0} shown
               </p>
             ) : null}
           </div>
 
-          <div className="px-6 py-5">
+          <div style={{ padding: "18px 20px" }}>
             <ScrapeLogsTable logs={visibleLogRows} isLoading={logsQuery.isLoading} />
 
             {filteredLogs.length > 25 ? (
-              <div className="flex justify-end pt-4">
+              <div className="ds-row" style={{ justifyContent: "flex-end", marginTop: 16 }}>
                 {visibleLogs < filteredLogs.length ? (
-                  <Button
+                  <Btn
                     type="button"
                     variant="secondary"
                     size="sm"
                     onClick={() => setVisibleLogs((current) => current + 25)}
-                    className="rounded-2xl"
                   >
                     <ChevronDown className="h-4 w-4" />
                     Show more
-                  </Button>
+                  </Btn>
                 ) : (
-                  <Button
+                  <Btn
                     type="button"
                     variant="secondary"
                     size="sm"
                     onClick={() => setVisibleLogs(25)}
-                    className="rounded-2xl"
                   >
                     <ChevronUp className="h-4 w-4" />
                     Show less
-                  </Button>
+                  </Btn>
                 )}
               </div>
             ) : null}
@@ -332,13 +341,5 @@ export function CollectionLogsPage() {
         </Card>
       </div>
     </ErrorBoundary>
-  );
-}
-
-function InlineError({ text }: { text: string }) {
-  return (
-    <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-      {text}
-    </div>
   );
 }

@@ -3,19 +3,24 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
+from fastapi import HTTPException, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.models.daily_cheapest import DailyCheapestPrice
 from app.models.route_group import RouteGroup
 from app.models.scrape_log import ScrapeLog
 from app.schemas.route_group import (
     DateStatusSummary,
+    MultiCityLeg,
     PerOriginProgress,
     RouteGroupCreate,
     RouteGroupProgress,
     RouteGroupUpdate,
     ScrapeHealth,
+    _validate_multi_city_legs,
 )
 from app.utils.route_segments import iter_group_segments, segment_compares_alternatives
 
@@ -33,16 +38,17 @@ _ROUTE_IDENTITY_FIELDS = (
     "destinations",
     "origins",
     "nights",
-    "days_ahead",
     "trip_type",
     "special_sheets",
     "multi_city_legs",
     "market",
     "currency",
-    "start_date",
-    "end_date",
     "same_airline_only",
+    "max_stops",
+    "max_leg_duration_minutes",
+    "max_layover_minutes",
 )
+_WINDOW_FIELDS = ("days_ahead", "start_date", "end_date")
 
 
 def _normalize_identity_value(field: str, value):
@@ -82,6 +88,25 @@ def _segment_saves_single_winner(segment: object) -> bool:
     # Shared predicate: any multi-city segment with airport alternatives saves
     # ONE winner row per date, so progress must expect 1 (not the variant count).
     return segment_compares_alternatives(segment)
+
+
+async def _prune_outside_window(session: AsyncSession, group: RouteGroup) -> None:
+    """Keep collected prices/logs when extending a window; drop only dates outside the new range."""
+    dates = _group_dates(group)
+    if not dates:
+        return
+    from sqlalchemy import delete as sa_delete, or_
+
+    from app.models.all_flight_result import AllFlightResult
+
+    win_start, win_end = dates[0], dates[-1]
+    for model in (DailyCheapestPrice, AllFlightResult, ScrapeLog):
+        await session.execute(
+            sa_delete(model).where(
+                model.route_group_id == group.id,
+                or_(model.depart_date < win_start, model.depart_date > win_end),
+            )
+        )
 
 
 async def _clear_group_collection_data(session: AsyncSession, group_id: uuid.UUID) -> None:
@@ -164,7 +189,14 @@ async def create(
         user_id=owner_id,
     )
     session.add(group)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A route group with this name already exists.",
+        ) from exc
     await session.refresh(group)
     return group
 
@@ -182,6 +214,7 @@ async def update(
 
     payload = data.model_dump(exclude_unset=True)
     route_identity_changed = False
+    window_changed = False
 
     for field, value in payload.items():
         if field in {"special_sheets", "multi_city_legs"} and value is not None:
@@ -191,12 +224,50 @@ async def update(
             incoming = _normalize_identity_value(field, value)
             if previous != incoming:
                 route_identity_changed = True
+        elif field in _WINDOW_FIELDS and getattr(group, field) != value:
+            window_changed = True
         setattr(group, field, value)
+
+    # Cross-field validation on the merged group state so partial PUTs cannot save invalid combos.
+    if group.start_date and group.end_date and group.end_date < group.start_date:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="end_date must be on or after start_date",
+        )
+    if group.trip_type != "multi_city" and group.multi_city_legs:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="multi_city_legs is only valid for multi_city groups",
+        )
+    if group.trip_type == "multi_city" and group.multi_city_legs:
+        try:
+            validated_legs = [
+                leg if isinstance(leg, MultiCityLeg) else MultiCityLeg(**leg)
+                for leg in group.multi_city_legs
+            ]
+            _validate_multi_city_legs(
+                validated_legs,
+                destination_count=len(group.destinations or []),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
 
     if route_identity_changed:
         await _clear_group_collection_data(session, group_id)
+    elif window_changed:
+        await _prune_outside_window(session, group)
 
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A route group with this name already exists.",
+        ) from exc
     await session.refresh(group)
     return group
 
@@ -336,6 +407,7 @@ async def get_progress(session: AsyncSession, group_id: uuid.UUID) -> RouteGroup
         dates_with_data=dates_with_data,
         coverage_percent=round(coverage, 2),
         last_scraped_at=last_scraped_at,
+        effective_end_date=dates[-1] if dates else None,
         per_origin=per_origin,
         scraped_dates=scraped_dates,
         date_statuses=date_statuses,
@@ -389,12 +461,12 @@ async def _compute_date_statuses(
     precedence = {"no_fare": 0, "empty": 1, "error": 2}
     buckets: dict[str, str] = {}
     attempts: dict[str, int] = {}
-    for depart_date, status, result_reason, count in rows:
+    for depart_date, log_status, result_reason, count in rows:
         iso = depart_date.isoformat()
         if iso in scraped_dates:
             continue
         attempts[iso] = attempts.get(iso, 0) + int(count)
-        bucket = _classify_attempt(str(status), result_reason)
+        bucket = _classify_attempt(str(log_status), result_reason)
         if bucket is None:
             continue
         current = buckets.get(iso)
@@ -407,6 +479,20 @@ async def _compute_date_statuses(
     }
 
 
+def _horizon_days_cap() -> int:
+    try:
+        settings = get_settings()
+        raw = getattr(settings, "scrape_max_days_ahead", 0)
+    except Exception:
+        return 0
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        return 0
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _group_dates(group: RouteGroup) -> list[date]:
     today = date.today()
 
@@ -414,6 +500,11 @@ def _group_dates(group: RouteGroup) -> list[date]:
     start = max(configured_start, today)
     date_count = max(1, min(group.days_ahead, 730))
     end = group.end_date or (start + timedelta(days=date_count - 1))
+    horizon_days = _horizon_days_cap()
+    if horizon_days > 0:
+        horizon_end = today + timedelta(days=horizon_days)
+        if end > horizon_end:
+            end = horizon_end
     if end < start:
         return []
     total_days = min((end - start).days + 1, 730)
@@ -475,12 +566,12 @@ async def _compute_scrape_health(
 
     last_attempt_at, last_status, last_error_message = last_attempt
 
-    # Prefer the worst recent error class; otherwise "ok".
+    # Prefer the worst recent error class when errors dominate or nothing succeeded; otherwise "ok".
     recent_error_status = next(
         (s for s in _ERROR_PRIORITY if counts.get(s, 0) > 0),
         None,
     )
-    if recent_error_status and successes == 0:
+    if recent_error_status and (successes == 0 or errors >= successes):
         status = recent_error_status
     elif last_status not in _NON_ERROR_STATUSES and successes == 0:
         status = last_status if last_status in _ERROR_PRIORITY else "provider_error"

@@ -63,7 +63,7 @@ async def get_overview(
             total_logs_query = select(func.count()).where(ScrapeLog.provider == name)
             success_logs_query = select(func.count()).where(
                 ScrapeLog.provider == name,
-                ScrapeLog.status == "success",
+                ScrapeLog.status.in_(["success", "no_results"]),
             )
 
             last_success = (await session.execute(last_success_query)).scalar_one()

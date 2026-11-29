@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Index, Integer, String, func
+from sqlalchemy import DateTime, Float, Index, Integer, String, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -23,6 +23,7 @@ class CollectionRun(Base):
     routes_success: Mapped[int] = mapped_column(Integer, default=0)
     routes_failed: Mapped[int] = mapped_column(Integer, default=0)
     dates_scraped: Mapped[int] = mapped_column(Integer, default=0)
+    credits_used: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
     errors: Mapped[list] = mapped_column(JSONB, default=list)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

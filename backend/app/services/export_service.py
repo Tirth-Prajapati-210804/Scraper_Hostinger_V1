@@ -130,10 +130,52 @@ def _fare_airport_code(result, itinerary: dict) -> str:
     return _MISSING_VALUE
 
 
+def _multi_city_leg_day_offsets(route_group: RouteGroup) -> list[int]:
+    """Cumulative day offset from depart_date for each leg in a multi-city URL."""
+    raw_legs = getattr(route_group, "multi_city_legs", None)
+    legs = raw_legs if isinstance(raw_legs, list) else []
+    offsets = [0]
+    if legs:
+        days = 0
+        for leg in legs:
+            raw_nights = (
+                leg.get("nights_before")
+                if isinstance(leg, dict)
+                else getattr(leg, "nights_before", 0)
+            )
+            days += max(1, int(raw_nights or 1))
+            offsets.append(days)
+    else:
+        offsets.append(max(1, int(getattr(route_group, "nights", 1) or 1)))
+    return offsets
+
+
+def _multi_city_total_nights(route_group: RouteGroup) -> int:
+    raw_legs = getattr(route_group, "multi_city_legs", None)
+    if isinstance(raw_legs, list) and raw_legs:
+        return sum(
+            max(
+                1,
+                int(
+                    (
+                        leg.get("nights_before")
+                        if isinstance(leg, dict)
+                        else getattr(leg, "nights_before", 0)
+                    )
+                    or 1
+                ),
+            )
+            for leg in raw_legs
+        )
+    return int(getattr(route_group, "nights", 0) or 0)
+
+
 def _na_verification_link(
     template_link: str | None,
     depart_date: date,
     return_date: date | None,
+    *,
+    leg_offsets: list[int] | None = None,
 ) -> str:
     """A Kayak search link for an N-A (no-fare) row so the client can manually
     verify. We reuse a SIBLING result's stored deep_link as a template (it already
@@ -143,6 +185,19 @@ def _na_verification_link(
     exists yet (no row on this route has collected a real link)."""
     if not template_link:
         return _MISSING_VALUE
+    if leg_offsets:
+        idx = 0
+
+        def _replace_leg_date(match: re.Match[str]) -> str:
+            nonlocal idx
+            offset = leg_offsets[idx] if idx < len(leg_offsets) else leg_offsets[-1]
+            idx += 1
+            return (depart_date + timedelta(days=offset)).isoformat()
+
+        path_part, sep, query_part = template_link.partition("?")
+        swapped_path = re.sub(r"\d{4}-\d{2}-\d{2}", _replace_leg_date, path_part)
+        return f"{swapped_path}{sep}{query_part}" if swapped_path else template_link
+
     # The stable URL is .../flights/<ROUTE>/<DEPART>[/<RETURN>]?<filters>. Swap the
     # date segment(s) only; leave route + query untouched.
     dates = depart_date.isoformat()
@@ -639,9 +694,6 @@ def _export_multi_city_route_group(
     for row in cheapest_by_origin_date.values():
         rows_by_origin.setdefault(row.origin, []).append(row)
 
-    itinerary_prices_by_origin: dict[str, list[float]] = {}
-    all_itinerary_prices: list[AllFlightResult] = []
-
     headers = list(_MULTI_CITY_HEADERS)
     if include_links:
         headers = headers + ["Verification Link"]
@@ -655,6 +707,8 @@ def _export_multi_city_route_group(
         if str(destination).strip()
     ]
     fallback_destination = ",".join(configured_destinations)
+    total_nights = _multi_city_total_nights(route_group)
+    leg_offsets = _multi_city_leg_day_offsets(route_group)
 
     for origin, rows in sorted(rows_by_origin.items()):
         sheet_name = sheet_name_map.get(origin, origin)
@@ -721,7 +775,7 @@ def _export_multi_city_route_group(
             else:
                 ws.cell(row=row_idx, column=2, value=_MISSING_VALUE)
             ws.cell(row=row_idx, column=3, value=route)
-            ws.cell(row=row_idx, column=5, value=route_group.nights)
+            ws.cell(row=row_idx, column=5, value=total_nights)
             if result:
                 ws.cell(row=row_idx, column=4, value=_fare_airport_code(result, itinerary))
                 ws.cell(row=row_idx, column=6, value=result.airline)
@@ -730,8 +784,6 @@ def _export_multi_city_route_group(
                 ws.cell(row=row_idx, column=9, value=int(round(float(result.price))))
                 if include_links:
                     ws.cell(row=row_idx, column=10, value=result.deep_link or _MISSING_VALUE)
-                itinerary_prices_by_origin.setdefault(origin, []).append(float(result.price))
-                all_itinerary_prices.append(result)
             else:
                 ws.cell(row=row_idx, column=4, value=_MISSING_VALUE)
                 ws.cell(row=row_idx, column=6, value=_MISSING_VALUE)
@@ -740,12 +792,17 @@ def _export_multi_city_route_group(
                 ws.cell(row=row_idx, column=9, value=_MISSING_VALUE)
                 if include_links:
                     # No fare, but still give a clickable verify link. Multi-city
-                    # chain URLs have several date segments; swap only the leading
-                    # depart date, leaving the rest of the (route + filters) intact.
+                    # chain URLs carry one date segment per leg, so pass leg_offsets to
+                    # shift every leg's departure date uniformly.
                     ws.cell(
                         row=row_idx,
                         column=10,
-                        value=_na_verification_link(na_template, depart_date, None),
+                        value=_na_verification_link(
+                            na_template,
+                            depart_date,
+                            None,
+                            leg_offsets=leg_offsets,
+                        ),
                     )
 
         _autosize_columns(ws)

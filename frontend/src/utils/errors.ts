@@ -3,9 +3,24 @@ const RUN_ERROR_LABELS: Record<string, string> = {
   restarted_mid_collection: "Server restarted mid-run — automatic recovery started.",
   superseded_by_recovery: "Replaced by an automatic recovery run.",
   provider_unavailable: "No flight data provider is configured.",
-  group_not_found: "Route group was not found or is paused.",
+  provider_blocked: "KAYAK showed 3 consecutive security checks — collection paused.",
+  quota_exhausted: "Provider credits exhausted — top up credits to resume collection.",
+  auth_error: "Provider API key was rejected — check configuration.",
+  group_not_found: "Route group was not found.",
   collection_error: "Collection hit a temporary issue — will retry.",
 };
+
+export function isInternalRunContext(error: unknown): boolean {
+  return (
+    !!error &&
+    typeof error === "object" &&
+    (error as Record<string, unknown>).code === "run_context"
+  );
+}
+
+export function getVisibleRunErrors(errors: unknown[] | null | undefined): unknown[] {
+  return (errors ?? []).filter((entry) => !isInternalRunContext(entry));
+}
 
 export function formatScrapeError(message: string | null | undefined): string {
   if (!message) return "";

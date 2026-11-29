@@ -254,6 +254,31 @@ async def test_provider_block_halts_run_without_parking_dates() -> None:
 
 
 @pytest.mark.asyncio
+async def test_consecutive_security_blocks_halt_only_on_third_strike() -> None:
+    from app.providers.base import ProviderBlockedError
+
+    scheduler = make_scheduler()
+    scheduler.provider_registry.report_failure = MagicMock()
+    scheduler.provider_registry.report_success = MagicMock()
+
+    scheduler._on_provider_failure("scrapedo", ProviderBlockedError("check 1"))
+    scheduler._on_provider_failure("scrapedo", ProviderBlockedError("check 2"))
+    assert scheduler._stop_requested is False
+
+    # A success resets the streak back to zero.
+    scheduler._on_provider_success("scrapedo")
+    scheduler._on_provider_failure("scrapedo", ProviderBlockedError("check 1"))
+    scheduler._on_provider_failure("scrapedo", ProviderBlockedError("check 2"))
+    assert scheduler._stop_requested is False
+
+    # 3 consecutive blocks trigger the run halt and record the halt reason.
+    scheduler._on_provider_failure("scrapedo", ProviderBlockedError("check 3"))
+    assert scheduler._stop_requested is True
+    assert scheduler._halt_reason is not None
+    assert scheduler._halt_reason["code"] == "provider_blocked"
+
+
+@pytest.mark.asyncio
 async def test_provider_failure_non_block_does_not_halt() -> None:
     """A plain provider_error must NOT halt the run -- it's a per-date issue."""
     scheduler = make_scheduler()

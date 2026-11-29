@@ -940,111 +940,60 @@ class ScrapeDoProvider:
         )
 
         total_credits = 0.0
-        start_payload = self._build_poll_payload(poll_legs, fs_str=fs_str, adults=adults)
-        final_data, start_cost = await self._post_poll(
-            target_poll_url=target_poll_url,
-            geo_code=geo_code,
-            payload=start_payload,
-            step_name="start",
-        )
-        total_credits += start_cost
-
-        search_id = final_data.get("searchId") or (
-            final_data.get("searchInfo", {}).get("searchId")
-            if isinstance(final_data.get("searchInfo"), dict)
-            else None
-        )
-        if not search_id:
-            raise RuntimeError("KAYAK poll start did not return a searchId.")
-
-        final_status = str(final_data.get("status") or "").lower()
-
-        if final_status != "complete":
-            for poll_idx in range(1, self._max_polls + 1):
-                wait_sec = (
-                    self._initial_poll_delay_seconds
-                    if poll_idx == 1 and self._initial_poll_delay_seconds > 0
-                    else self._poll_delay_seconds
-                )
-                if wait_sec > 0:
-                    await asyncio.sleep(wait_sec)
-                poll_payload = self._build_poll_payload(
-                    poll_legs,
-                    fs_str=fs_str,
-                    search_id=str(search_id),
-                    adults=adults,
-                )
-                final_data, poll_cost = await self._post_poll(
-                    target_poll_url=target_poll_url,
-                    geo_code=geo_code,
-                    payload=poll_payload,
-                    step_name=f"poll_{poll_idx}",
-                )
-                total_credits += poll_cost
-                final_status = str(final_data.get("status") or "").lower()
-                if final_status == "complete":
-                    break
-
-        if final_status != "complete":
-            raise RuntimeError(
-                f"KAYAK poll did not complete after {self._max_polls} polls "
-                f"(status={final_status or 'unknown'})."
-            )
-
-        parsed, pruned_count = self._parse_poll_offers(
-            final_data,
-            requested_currency=requested_currency,
-            market_country_code=market_country_code,
-            deep_link=deep_link,
-            trip_type=trip_type,
-            expected_leg_count=len(poll_legs),
-            max_layover_minutes=max_layover_minutes,
-        )
-        eligible = self._filter_results_by_constraints(
-            parsed,
-            max_stops=max_stops,
-            same_airline_only=same_airline_only,
-            max_leg_duration_minutes=max_leg_duration_minutes,
-        )
-
-        used_mult_fallback = False
-        # Re-use the same KAYAK searchId without `airlines=-MULT,flylocal` (10 cr,
-        # no second start call) when -MULT excluded all valid single-carrier fares.
-        if (
-            self._allow_mult_fallback
-            and not eligible
-            and same_airline_only
-            and "airlines=-MULT" in fs_str
-            and str(final_data.get("status") or "").lower() == "complete"
-        ):
-            used_mult_fallback = True
-            fallback_fs = self._build_fs_string(
-                max_stops,
-                same_airline=False,
-                max_leg_duration_minutes=max_leg_duration_minutes,
-                max_layover_minutes=max_layover_minutes,
-            )
-            fallback_payload = self._build_poll_payload(
-                poll_legs,
-                fs_str=fallback_fs,
-                search_id=str(search_id),
-                adults=adults,
-            )
-            fallback_data, fallback_cost = await self._post_poll(
+        try:
+            start_payload = self._build_poll_payload(poll_legs, fs_str=fs_str, adults=adults)
+            final_data, start_cost = await self._post_poll(
                 target_poll_url=target_poll_url,
                 geo_code=geo_code,
-                payload=fallback_payload,
-                step_name="poll_mult_fallback",
+                payload=start_payload,
+                step_name="start",
             )
-            total_credits += fallback_cost
-            fallback_status = str(fallback_data.get("status") or "").lower()
-            if fallback_status != "complete":
+            total_credits += start_cost
+
+            search_id = final_data.get("searchId") or (
+                final_data.get("searchInfo", {}).get("searchId")
+                if isinstance(final_data.get("searchInfo"), dict)
+                else None
+            )
+            if not search_id:
+                raise RuntimeError("KAYAK poll start did not return a searchId.")
+
+            final_status = str(final_data.get("status") or "").lower()
+
+            if final_status != "complete":
+                for poll_idx in range(1, self._max_polls + 1):
+                    wait_sec = (
+                        self._initial_poll_delay_seconds
+                        if poll_idx == 1 and self._initial_poll_delay_seconds > 0
+                        else self._poll_delay_seconds
+                    )
+                    if wait_sec > 0:
+                        await asyncio.sleep(wait_sec)
+                    poll_payload = self._build_poll_payload(
+                        poll_legs,
+                        fs_str=fs_str,
+                        search_id=str(search_id),
+                        adults=adults,
+                    )
+                    final_data, poll_cost = await self._post_poll(
+                        target_poll_url=target_poll_url,
+                        geo_code=geo_code,
+                        payload=poll_payload,
+                        step_name=f"poll_{poll_idx}",
+                    )
+                    total_credits += poll_cost
+                    final_status = str(final_data.get("status") or "").lower()
+                    if final_status == "complete":
+                        break
+
+            if final_status != "complete":
                 raise RuntimeError(
-                    "KAYAK -MULT fallback poll did not complete "
-                    f"(status={fallback_status or 'unknown'})."
+                    f"KAYAK poll did not complete after {self._max_polls} polls "
+                    f"(status={final_status or 'unknown'})."
                 )
-            fb_parsed, fb_pruned = self._parse_poll_offers(
-                fallback_data,
+
+            parsed, pruned_count = self._parse_poll_offers(
+                final_data,
                 requested_currency=requested_currency,
                 market_country_code=market_country_code,
                 deep_link=deep_link,
@@ -1052,21 +1001,79 @@ class ScrapeDoProvider:
                 expected_leg_count=len(poll_legs),
                 max_layover_minutes=max_layover_minutes,
             )
-            fb_eligible = self._filter_results_by_constraints(
-                fb_parsed,
+            eligible = self._filter_results_by_constraints(
+                parsed,
                 max_stops=max_stops,
                 same_airline_only=same_airline_only,
                 max_leg_duration_minutes=max_leg_duration_minutes,
             )
-            if fb_eligible or len(fb_parsed) > len(parsed):
-                final_data = fallback_data
-                parsed = fb_parsed
-                pruned_count = max(pruned_count, fb_pruned)
-                eligible = fb_eligible
 
+            used_mult_fallback = False
+            # Re-use the same KAYAK searchId without `airlines=-MULT,flylocal` (10 cr,
+            # no second start call) when -MULT excluded all valid single-carrier fares.
+            if (
+                self._allow_mult_fallback
+                and not eligible
+                and same_airline_only
+                and "airlines=-MULT" in fs_str
+                and str(final_data.get("status") or "").lower() == "complete"
+            ):
+                used_mult_fallback = True
+                fallback_fs = self._build_fs_string(
+                    max_stops,
+                    same_airline=False,
+                    max_leg_duration_minutes=max_leg_duration_minutes,
+                    max_layover_minutes=max_layover_minutes,
+                )
+                fallback_payload = self._build_poll_payload(
+                    poll_legs,
+                    fs_str=fallback_fs,
+                    search_id=str(search_id),
+                    adults=adults,
+                )
+                fallback_data, fallback_cost = await self._post_poll(
+                    target_poll_url=target_poll_url,
+                    geo_code=geo_code,
+                    payload=fallback_payload,
+                    step_name="poll_mult_fallback",
+                )
+                total_credits += fallback_cost
+                fallback_status = str(fallback_data.get("status") or "").lower()
+                if fallback_status != "complete":
+                    raise RuntimeError(
+                        "KAYAK -MULT fallback poll did not complete "
+                        f"(status={fallback_status or 'unknown'})."
+                    )
+                fb_parsed, fb_pruned = self._parse_poll_offers(
+                    fallback_data,
+                    requested_currency=requested_currency,
+                    market_country_code=market_country_code,
+                    deep_link=deep_link,
+                    trip_type=trip_type,
+                    expected_leg_count=len(poll_legs),
+                    max_layover_minutes=max_layover_minutes,
+                )
+                fb_eligible = self._filter_results_by_constraints(
+                    fb_parsed,
+                    max_stops=max_stops,
+                    same_airline_only=same_airline_only,
+                    max_leg_duration_minutes=max_leg_duration_minutes,
+                )
+                if fb_eligible or len(fb_parsed) > len(parsed):
+                    final_data = fallback_data
+                    parsed = fb_parsed
+                    pruned_count = max(pruned_count, fb_pruned)
+                    eligible = fb_eligible
+        except Exception as exc:
+            # Attach any credits spent on earlier poll steps before failing so
+            # logs and runs record true credit consumption accurately.
+            setattr(exc, "credits_used", round(total_credits, 2))
+            raise
+
+        credits_spent = round(total_credits, 2)
         for res in parsed:
             if isinstance(res.raw_data, dict):
-                res.raw_data["poll_credits_cost"] = round(total_credits, 2)
+                res.raw_data["poll_credits_cost"] = credits_spent
 
         raw_total_count = final_data.get("totalCount")
         total_count_int = int(raw_total_count) if isinstance(raw_total_count, (int, float)) else 0
@@ -1095,6 +1102,7 @@ class ScrapeDoProvider:
             requested_currency=requested_currency,
             detected_currencies=detected_currencies,
             used_strong_retry=used_mult_fallback,
+            credits_used=credits_spent,
         )
         return ProviderSearchOutcome(results=parsed, diagnostics=diagnostics)
 
@@ -1315,188 +1323,3 @@ class ScrapeDoProvider:
             same_airline_only=bool(same_airline_only),
             max_leg_duration_minutes=max_leg_duration_minutes,
         )
-
-
-class ScrapeDoPoolProvider:
-    """Round-robin key pool / failover wrapper matching ScrapingBeePoolProvider."""
-
-    name = "scrapedo"
-
-    def __init__(
-        self,
-        api_keys: list[str],
-        **provider_kwargs: object,
-    ) -> None:
-        self._providers = [
-            ScrapeDoProvider(api_key=api_key, **provider_kwargs)
-            for api_key in api_keys
-            if api_key.strip()
-        ]
-        self._cursor = 0
-
-    def is_configured(self) -> bool:
-        return any(provider.is_configured() for provider in self._providers)
-
-    def _ordered_providers(self) -> list[ScrapeDoProvider]:
-        if not self._providers:
-            return []
-        start = self._cursor % len(self._providers)
-        self._cursor = (self._cursor + 1) % len(self._providers)
-        return self._providers[start:] + self._providers[:start]
-
-    async def _search_outcome_with_failover(self, search_fn) -> ProviderSearchOutcome:
-        last_exc: BaseException | None = None
-        for provider in self._ordered_providers():
-            try:
-                outcome = await search_fn(provider)
-                if isinstance(outcome, ProviderSearchOutcome):
-                    return outcome
-                return ProviderSearchOutcome(results=list(outcome))
-            except (
-                ProviderQuotaExhaustedError,
-                ProviderAuthError,
-                ProviderRateLimitedError,
-                ProviderBlockedError,
-                RuntimeError,
-            ) as exc:
-                last_exc = exc
-                continue
-        if last_exc is not None:
-            raise last_exc
-        return ProviderSearchOutcome(results=[])
-
-    async def search_round_trip_diagnostic(
-        self,
-        *,
-        origin: str,
-        destination: str,
-        depart_date: date,
-        return_date: date | None,
-        adults: int = 1,
-        cabin: str = "economy",
-        market: str | None = None,
-        currency: str = "USD",
-        max_stops: int | None = None,
-        same_airline_only: bool = False,
-        max_leg_duration_minutes: int | None = None,
-        max_layover_minutes: int | None = None,
-    ) -> ProviderSearchOutcome:
-        return await self._search_outcome_with_failover(
-            lambda provider: provider.search_round_trip_diagnostic(
-                origin=origin,
-                destination=destination,
-                depart_date=depart_date,
-                return_date=return_date,
-                adults=adults,
-                cabin=cabin,
-                market=market,
-                currency=currency,
-                max_stops=max_stops,
-                same_airline_only=same_airline_only,
-                max_leg_duration_minutes=max_leg_duration_minutes,
-                max_layover_minutes=max_layover_minutes,
-            )
-        )
-
-    async def search_multi_city_diagnostic(
-        self,
-        *,
-        legs: list[dict[str, object]],
-        adults: int = 1,
-        cabin: str = "economy",
-        market: str | None = None,
-        currency: str = "USD",
-        max_stops: int | None = None,
-        same_airline_only: bool = False,
-        max_leg_duration_minutes: int | None = None,
-        max_layover_minutes: int | None = None,
-    ) -> ProviderSearchOutcome:
-        return await self._search_outcome_with_failover(
-            lambda provider: provider.search_multi_city_diagnostic(
-                legs=legs,
-                adults=adults,
-                cabin=cabin,
-                market=market,
-                currency=currency,
-                max_stops=max_stops,
-                same_airline_only=same_airline_only,
-                max_leg_duration_minutes=max_leg_duration_minutes,
-                max_layover_minutes=max_layover_minutes,
-            )
-        )
-
-    async def search_round_trip(
-        self,
-        origin: str,
-        destination: str,
-        depart_date: date,
-        return_date: date,
-        adults: int = 1,
-        cabin: str = "economy",
-        market: str | None = None,
-        currency: str = "USD",
-        max_stops: int | None = None,
-        same_airline_only: bool = False,
-        max_leg_duration_minutes: int | None = None,
-        max_layover_minutes: int | None = None,
-    ) -> list[ProviderResult]:
-        outcome = await self.search_round_trip_diagnostic(
-            origin=origin,
-            destination=destination,
-            depart_date=depart_date,
-            return_date=return_date,
-            adults=adults,
-            cabin=cabin,
-            market=market,
-            currency=currency,
-            max_stops=max_stops,
-            same_airline_only=same_airline_only,
-            max_leg_duration_minutes=max_leg_duration_minutes,
-            max_layover_minutes=max_layover_minutes,
-        )
-        ref = self._providers[0] if self._providers else None
-        if ref is None:
-            return outcome.results
-        return ref._filter_results_by_constraints(
-            outcome.results,
-            max_stops=max_stops,
-            same_airline_only=bool(same_airline_only),
-            max_leg_duration_minutes=max_leg_duration_minutes,
-        )
-
-    async def search_multi_city(
-        self,
-        legs: list[dict[str, object]],
-        adults: int = 1,
-        cabin: str = "economy",
-        market: str | None = None,
-        currency: str = "USD",
-        max_stops: int | None = None,
-        same_airline_only: bool = False,
-        max_leg_duration_minutes: int | None = None,
-        max_layover_minutes: int | None = None,
-    ) -> list[ProviderResult]:
-        outcome = await self.search_multi_city_diagnostic(
-            legs=legs,
-            adults=adults,
-            cabin=cabin,
-            market=market,
-            currency=currency,
-            max_stops=max_stops,
-            same_airline_only=same_airline_only,
-            max_leg_duration_minutes=max_leg_duration_minutes,
-            max_layover_minutes=max_layover_minutes,
-        )
-        ref = self._providers[0] if self._providers else None
-        if ref is None:
-            return outcome.results
-        return ref._filter_results_by_constraints(
-            outcome.results,
-            max_stops=max_stops,
-            same_airline_only=bool(same_airline_only),
-            max_leg_duration_minutes=max_leg_duration_minutes,
-        )
-
-    async def close(self) -> None:
-        for provider in self._providers:
-            await provider.close()

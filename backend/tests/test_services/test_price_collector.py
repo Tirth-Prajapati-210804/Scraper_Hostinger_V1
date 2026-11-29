@@ -507,12 +507,13 @@ async def test_multi_city_batch_compares_destination_alternatives_before_saving(
 
 
 @pytest.mark.asyncio
-async def test_collect_route_batch_cooled_route_reports_skipped_progress() -> None:
+async def test_collect_route_batch_errors_do_not_silently_cool_later_dates() -> None:
     session = AsyncMock()
     session.add = MagicMock()
     session.commit = AsyncMock()
 
     provider = make_provider("serpapi", [make_result(1500)])
+    provider.search_round_trip = AsyncMock(side_effect=RuntimeError("transient error"))
     progress_calls: list[tuple[str, str, str, date, bool]] = []
     collector = PriceCollector(
         session_factory=make_session_factory(session),
@@ -522,20 +523,19 @@ async def test_collect_route_batch_cooled_route_reports_skipped_progress() -> No
         ),
     )
     collector._upsert_cheapest = AsyncMock()
-    collector._route_cooldown[collector._route_key("YYZ", "NRT")] = 1
 
+    dates = [DEPART + timedelta(days=i) for i in range(5)]
     stats = await collector.collect_route_batch(
         origin="YYZ",
         destinations=["NRT"],
-        dates=[DEPART],
+        dates=dates,
         route_group_id=ROUTE_ID,
         batch_size=1,
         delay_seconds=0,
     )
 
-    assert stats == {"success": 0, "errors": 0, "skipped": 1}
-    assert progress_calls == [("skipped", "YYZ", "NRT", DEPART, False)]
-    provider.search_round_trip.assert_not_awaited()
+    assert stats == {"success": 0, "errors": 0, "skipped": 5}
+    assert provider.search_round_trip.await_count == 5
 
 
 @pytest.mark.asyncio

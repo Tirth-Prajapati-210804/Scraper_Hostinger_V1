@@ -19,52 +19,68 @@ interface ScrapeLogsTableProps {
   isLoading: boolean;
 }
 
+function formatLogPrice(price: number, currency?: string | null): string {
+  const code = (currency ?? "").trim().toUpperCase();
+  const rounded = Math.round(price);
+  if (!code) return rounded.toLocaleString();
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency: code,
+      maximumFractionDigits: 0,
+    }).format(rounded);
+  } catch {
+    return `${rounded.toLocaleString()} ${code}`;
+  }
+}
+
 export function ScrapeLogsTable({
   logs,
   isLoading,
 }: ScrapeLogsTableProps) {
   if (isLoading) {
-    return <Skeleton className="h-72 rounded-3xl" />;
+    return <Skeleton className="h-72 rounded-xl" />;
   }
 
   if (!logs.length) {
     return (
-      <div className="flex flex-col items-center gap-2 rounded-3xl border border-dashed border-slate-200 py-10 text-center">
-        <FileSearch className="h-8 w-8 text-slate-300" />
-        <p className="text-sm font-semibold text-slate-700">No scrape logs found</p>
-        <p className="text-xs text-slate-400">Logs appear after a collection run.</p>
+      <div className="flex flex-col items-center gap-2 rounded-[12px] border border-dashed border-[var(--border-strong)] py-10 text-center">
+        <FileSearch className="h-8 w-8 text-[var(--faint)]" />
+        <p className="text-sm font-semibold text-[var(--text)]">No scrape logs found</p>
+        <p className="text-xs text-[var(--muted)]">Logs appear after a collection run.</p>
       </div>
     );
   }
 
   return (
-    <div className="overflow-hidden rounded-[16px] border border-slate-200">
+    <div className="overflow-hidden rounded-[12px] border border-[var(--border)]">
       <div className="w-full max-w-full overflow-x-auto overscroll-x-contain">
-        <table className="min-w-full text-left text-sm">
-          <thead className="sticky top-0 z-10 bg-slate-50">
-            <tr className="border-b border-slate-200">
+        <table className="tbl">
+          <thead>
+            <tr>
               <Th>Time</Th>
               <Th>Route</Th>
               <Th>Search Date</Th>
               <Th>Status</Th>
               <Th align="right">Price</Th>
-              <Th align="right">Ms</Th>
+              <Th align="right">Credits</Th>
+              <Th align="right">Time Taken</Th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 bg-white">
+          <tbody>
             {logs.map((log) => (
               <tr
                 key={log.id}
-                className="transition-colors hover:bg-slate-50"
+                className="transition-colors hover:bg-[var(--surface-soft)]"
                 title={log.error_message ?? undefined}
               >
                 <Td muted>{formatRelativeTime(log.created_at)}</Td>
                 <Td>
-                  <span className="rounded-lg bg-slate-100 px-2 py-1 font-mono text-[11px] font-medium text-slate-700">
+                  <span className="codetag">
                     {log.origin} -&gt; {log.destination}
                   </span>
                 </Td>
-                <Td className="whitespace-nowrap text-slate-700">
+                <Td className="whitespace-nowrap">
                   {formatDisplayDate(log.depart_date)}
                 </Td>
                 <Td>
@@ -72,11 +88,23 @@ export function ScrapeLogsTable({
                 </Td>
                 <Td align="right">
                   {log.cheapest_price != null ? (
-                    <span className="font-medium text-slate-900">
-                      ${Math.round(log.cheapest_price).toLocaleString()}
+                    <span className="font-semibold text-[var(--ink)]">
+                      {formatLogPrice(
+                        log.cheapest_price,
+                        log.requested_currency ?? log.detected_currency,
+                      )}
                     </span>
                   ) : (
-                    <span className="text-slate-400">-</span>
+                    <span className="text-[var(--muted)]">-</span>
+                  )}
+                </Td>
+                <Td align="right">
+                  {log.credits_used != null ? (
+                    <span className="mono text-xs text-[var(--text-soft)]">
+                      {log.credits_used} cr
+                    </span>
+                  ) : (
+                    <span className="text-[var(--muted)]">-</span>
                   )}
                 </Td>
                 <Td align="right">
@@ -249,13 +277,13 @@ function Badge({
 
 function DurationCell({ ms }: { ms: number | null }) {
   if (ms == null) {
-    return <span className="text-slate-400">-</span>;
+    return <span className="text-[var(--muted)]">-</span>;
   }
 
   const cls =
-    ms < 1000
+    ms < 60_000
       ? "text-emerald-600"
-      : ms < 30_000
+      : ms < 90_000
         ? "text-amber-600"
         : "text-red-600";
 

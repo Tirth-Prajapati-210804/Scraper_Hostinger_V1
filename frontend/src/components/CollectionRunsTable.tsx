@@ -24,7 +24,7 @@ function StatusPill({ status }: { status: string }) {
   );
 }
 import type { CollectionRun } from "../types/price";
-import { formatRunError } from "../utils/errors";
+import { formatRunError, getVisibleRunErrors } from "../utils/errors";
 import { formatRelativeTime } from "../utils/format";
 import { Skeleton } from "./ui/Skeleton";
 
@@ -69,50 +69,45 @@ export function CollectionRunsTable({
   const hasRunning = runs.some((run) => run.status === "running");
 
   return (
-    <div className="overflow-hidden rounded-[16px] border border-slate-200">
+    <div className="overflow-hidden rounded-[12px] border border-[var(--border)]">
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
+        <table className="tbl">
           <thead>
-            <tr className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wider text-slate-500">
-              <th className="px-5 py-3">Started</th>
-              <th className="px-5 py-3">Duration</th>
-              <th className="px-5 py-3">Status</th>
-              <th className="px-5 py-3 text-right">Successful</th>
-              <th className="px-5 py-3 text-right">Missing / Errors</th>
-              {hasRunning && onStop ? <th className="px-5 py-3" /> : null}
+            <tr>
+              <th>Started</th>
+              <th>Duration</th>
+              <th>Status</th>
+              <th style={{ textAlign: "right" }}>Successful</th>
+              <th style={{ textAlign: "right" }}>Credits</th>
+              <th style={{ textAlign: "right" }}>Missing / Errors</th>
+              {hasRunning && onStop ? <th /> : null}
             </tr>
           </thead>
           <tbody>
-            {runs.map((run, index) => {
-              const hasErrorDetail = !!(run.errors && run.errors.length > 0);
-              // Missing/errored searches: prefer the failed-route count, but if a
-              // run reported issues (e.g. missing-fare dates) without a failed
-              // count, surface the number of reported issues so it's not "0".
-              const failed = run.routes_failed || (hasErrorDetail ? run.errors!.length : 0);
+            {runs.map((run) => {
+              const visibleErrors = run.status === "running" ? [] : getVisibleRunErrors(run.errors);
+              const hasErrorDetail = visibleErrors.length > 0;
+              const failed = run.routes_failed || (hasErrorDetail ? visibleErrors.length : 0);
               const expanded = expandedId === run.id;
               return (
-                <tr
-                  key={run.id}
-                  className={`border-b border-slate-100 align-top ${index % 2 !== 0 ? "bg-slate-50/50" : ""}`}
-                >
-                  <td className="px-5 py-3 text-slate-600">
-                    {formatRelativeTime(run.started_at)}
-                  </td>
-                  <td className="px-5 py-3 text-slate-600">
-                    {formatDuration(run.started_at, run.finished_at)}
-                  </td>
-                  <td className="px-5 py-3">
+                <tr key={run.id} className="align-top">
+                  <td>{formatRelativeTime(run.started_at)}</td>
+                  <td>{formatDuration(run.started_at, run.finished_at)}</td>
+                  <td>
                     <StatusPill status={run.status} />
                   </td>
-                  {/* Successful searches = data collected for that date. */}
-                  <td className="px-5 py-3 text-right">
-                    <span className="font-semibold text-green-600">
+                  <td style={{ textAlign: "right" }}>
+                    <span className="font-semibold text-emerald-700">
                       {run.routes_success.toLocaleString()}
                     </span>
-                    <span className="text-slate-400"> / {run.routes_total.toLocaleString()}</span>
+                    <span className="text-[var(--muted)]"> / {run.routes_total.toLocaleString()}</span>
                   </td>
-                  {/* Errored searches / missing dates. Click to see what failed. */}
-                  <td className="px-5 py-3 text-right">
+                  <td style={{ textAlign: "right" }}>
+                    <span className="mono text-xs text-[var(--text-soft)]">
+                      {Math.round(run.credits_used ?? 0).toLocaleString()} cr
+                    </span>
+                  </td>
+                  <td style={{ textAlign: "right" }}>
                     {failed > 0 || hasErrorDetail ? (
                       <div className="inline-flex flex-col items-end">
                         <button
@@ -128,7 +123,7 @@ export function CollectionRunsTable({
                         </button>
                         {expanded && hasErrorDetail ? (
                           <ul className="mt-1 space-y-0.5 text-right">
-                            {run.errors!.map((error, errorIndex) => {
+                            {visibleErrors.map((error, errorIndex) => {
                               const { label, detail } = formatRunError(error);
                               return (
                                 <li
@@ -144,16 +139,16 @@ export function CollectionRunsTable({
                         ) : null}
                       </div>
                     ) : (
-                      <span className="text-slate-300">0</span>
+                      <span className="text-[var(--muted)]">0</span>
                     )}
                   </td>
                   {hasRunning && onStop ? (
-                    <td className="px-5 py-3 text-right">
+                    <td style={{ textAlign: "right" }}>
                       {run.status === "running" ? (
                         <button
                           onClick={onStop}
                           disabled={stopping}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
+                          className="btn btn--danger btn--sm"
                         >
                           <Square className="h-3 w-3" />
                           {stopping ? "Stopping..." : "Stop"}

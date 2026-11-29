@@ -48,6 +48,7 @@ class ProviderSearchDiagnostics:
     requested_currency: str | None = None
     detected_currencies: list[str] = field(default_factory=list)
     used_strong_retry: bool = False
+    credits_used: float | None = None
 
 
 @dataclass

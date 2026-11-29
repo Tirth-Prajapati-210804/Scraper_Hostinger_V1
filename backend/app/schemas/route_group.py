@@ -174,7 +174,7 @@ class RouteGroupCreate(BaseModel):
     destination_label: str = Field(min_length=1, max_length=100)
     destinations: list[str] = Field(min_length=1)
     origins: list[str] = Field(min_length=1)
-    nights: int = Field(ge=1, le=90, default=12)
+    nights: int = Field(ge=1, le=270, default=12)
     days_ahead: int = Field(ge=1, le=730, default=365)
     sheet_name_map: dict[str, str] = Field(default_factory=dict)
     special_sheets: list[SpecialSheetConfig] = Field(default_factory=list)
@@ -219,7 +219,7 @@ class RouteGroupCreate(BaseModel):
     @classmethod
     def validate_trip_type(cls, value: object) -> str:
         if value is None:
-            return None
+            return "round_trip"
         return _normalize_trip_type(value)
 
     @model_validator(mode="after")
@@ -248,7 +248,7 @@ class RouteGroupUpdate(BaseModel):
     destination_label: str | None = Field(default=None, min_length=1, max_length=100)
     destinations: list[str] | None = None
     origins: list[str] | None = None
-    nights: int | None = Field(default=None, ge=1, le=90)
+    nights: int | None = Field(default=None, ge=1, le=270)
     days_ahead: int | None = Field(default=None, ge=1, le=730)
     sheet_name_map: dict[str, str] | None = None
     special_sheets: list[SpecialSheetConfig] | None = None
@@ -389,6 +389,7 @@ class RouteGroupProgress(BaseModel):
     dates_with_data: int
     coverage_percent: float
     last_scraped_at: datetime | None
+    effective_end_date: date | None = None
     per_origin: dict[str, PerOriginProgress]
     scraped_dates: list[str] = Field(default_factory=list)
     # Outcome of attempted-but-uncollected dates (ISO date -> summary), so the

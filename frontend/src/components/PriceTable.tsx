@@ -381,7 +381,9 @@ export function PriceTable({
                   </td>
                   {isMultiCity ? (
                     <td className="whitespace-nowrap px-6 py-3 text-slate-700">
-                      {formatDisplayDate(addDays(price.depart_date, nights))}
+                      {formatDisplayDate(
+                        price.itinerary_data?.return_date ?? addDays(price.depart_date, nights),
+                      )}
                     </td>
                   ) : null}
                   <td className="whitespace-nowrap px-6 py-3 text-slate-700">

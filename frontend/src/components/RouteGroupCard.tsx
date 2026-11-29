@@ -39,7 +39,11 @@ export function RouteGroupCard({ group }: RouteGroupCardProps) {
 
   const progress = progressQuery.data;
   const tripType = group.trip_type === "multi_city" ? "Multi City" : "Round Trip";
-  const stayLabel = `${group.nights} nights`;
+  const effectiveNights =
+    group.trip_type === "multi_city" && group.multi_city_legs?.length
+      ? group.multi_city_legs.reduce((sum, leg) => sum + (leg.nights_before ?? 0), 0) || group.nights
+      : group.nights;
+  const stayLabel = `${effectiveNights} nights`;
   const routeLabel = `${group.origins[0] ?? "-"} → ${group.destinations[0] ?? "-"}`;
   const coveragePct = progress ? Math.min(progress.coverage_percent, 100) : 0;
   const warn = coveragePct <= 90;
@@ -63,8 +67,12 @@ export function RouteGroupCard({ group }: RouteGroupCardProps) {
     setTriggering(true);
 
     try {
-      await triggerGroupCollection(group.id);
-      showToast("Collection started. Progress will update shortly.", "success");
+      const res = await triggerGroupCollection(group.id);
+      if (res.status === "already_running") {
+        showToast("Collection is already running", "info");
+      } else {
+        showToast("Collection started. Progress will update shortly.", "success");
+      }
       await qc.invalidateQueries({ queryKey: ["collection-status"] });
       await qc.invalidateQueries({ queryKey: ["route-group-progress", group.id] });
     } catch (err) {
@@ -107,6 +115,7 @@ export function RouteGroupCard({ group }: RouteGroupCardProps) {
           {group.is_active ? "Active" : "Paused"}
         </Badge>
         <Badge tone="accent">{tripType}</Badge>
+        <Badge tone="neutral">{group.market.toUpperCase()}</Badge>
         <Badge tone="neutral">{group.currency}</Badge>
       </div>
 

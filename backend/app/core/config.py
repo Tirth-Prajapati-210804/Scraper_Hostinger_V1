@@ -53,7 +53,6 @@ class Settings(BaseSettings):
 
     # Provider API keys (empty = disabled)
     scrapedo_api_key: str = ""
-    scrapedo_api_keys: str = ""
     scrapedo_base_url: str = "https://api.scrape.do"
     scrapedo_country_code: str = ""
     scrapedo_super_proxy: bool = True
@@ -94,16 +93,13 @@ class Settings(BaseSettings):
     # re-check of no-data dates.
     scrape_max_empty_attempts: int = 1
     # Same idea for transient scrape errors (provider_error / extract_failed /
-    # parse_error): scrape once + retry once, then stop auto-retrying. Hard
-    # errors (rate_limited / market_mismatch) use a cap of 1 = never retry, and
-    # quota_exhausted / auth_error halt the whole run instead (handled in the
-    # scheduler). Only errors logged AFTER this rule's deploy are counted.
-    scrape_max_error_attempts: int = 2
+    # parse_error): stop auto-retrying after 1 failed attempt (user cap=1). Hard
+    # errors (rate_limited / market_mismatch) also cap at 1, and quota / auth
+    # halt the whole run instead (handled in the scheduler).
+    scrape_max_error_attempts: int = 1
     # Only error rows created at/after this UTC instant count toward the error
-    # caps, so historical errors logged before this rule shipped never trigger a
-    # surprise skip on existing live data. Set to the deploy time (ISO-8601, e.g.
-    # "2026-06-03T00:00:00Z"); leave empty to count all history.
-    scrape_error_cap_since: str = ""
+    # caps, so historical rows from older broken runs never cause surprise skips.
+    scrape_error_cap_since: str = "2026-11-28T00:00:00Z"
     # Kayak's booking horizon: dates further out than ~330 days genuinely have no
     # fares (probed), so rendering them burns credits to learn nothing. When set
     # (the VPS uses 325) the scheduler skips beyond-horizon dates WITHOUT
@@ -147,7 +143,6 @@ class Settings(BaseSettings):
     @field_validator(
         "cors_origins",
         "allowed_hosts",
-        "scrapedo_api_keys",
         "scrapingbee_api_keys",
         mode="before",
     )
@@ -231,8 +226,8 @@ class Settings(BaseSettings):
                 keys.append(key)
         return keys
 
-    def get_scrapedo_keys(self) -> list[str]:
-        return self._collect_provider_keys(self.scrapedo_api_keys, self.scrapedo_api_key)
+    def get_scrapedo_key(self) -> str:
+        return self.scrapedo_api_key.strip()
 
     def get_scrapingbee_keys(self) -> list[str]:
         return self._collect_provider_keys(self.scrapingbee_api_keys, self.scrapingbee_api_key)

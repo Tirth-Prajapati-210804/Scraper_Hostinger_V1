@@ -11,9 +11,8 @@ from app.providers.base import (
     ProviderBlockedError,
     ProviderQuotaExhaustedError,
     ProviderRateLimitedError,
-    ProviderResult,
 )
-from app.providers.scrapedo import ScrapeDoPoolProvider, ScrapeDoProvider
+from app.providers.scrapedo import ScrapeDoProvider
 
 
 def _uk_round_trip_poll_payload(*, status: str = "complete", price: float = 1188.0) -> dict:
@@ -392,48 +391,6 @@ async def test_error_classifications(
             )
     finally:
         await provider.close()
-
-
-@pytest.mark.asyncio
-async def test_pool_provider_failover(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.providers import scrapedo as scrapedo_module
-
-    class DummyProvider:
-        def __init__(self, api_key: str, **kwargs):
-            self.api_key = api_key
-
-        def is_configured(self) -> bool:
-            return True
-
-        async def search_round_trip_diagnostic(self, **kwargs):
-            if self.api_key == "bad-key":
-                raise ProviderQuotaExhaustedError("out")
-            return [
-                ProviderResult(
-                    price=500.0,
-                    currency="GBP",
-                    airline="KLM",
-                    deep_link="https://k",
-                    provider="scrapedo",
-                )
-            ]
-
-        async def close(self) -> None:
-            return None
-
-    monkeypatch.setattr(scrapedo_module, "ScrapeDoProvider", DummyProvider)
-    pool = ScrapeDoPoolProvider(api_keys=["bad-key", "good-key"])
-    try:
-        outcome = await pool.search_round_trip_diagnostic(
-            origin="MAN",
-            destination="DXB",
-            depart_date=date(2027, 6, 1),
-            return_date=date(2027, 6, 8),
-        )
-    finally:
-        await pool.close()
-
-    assert [item.price for item in outcome.results] == [500.0]
 
 
 @pytest.mark.asyncio

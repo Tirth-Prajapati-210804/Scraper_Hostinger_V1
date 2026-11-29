@@ -160,6 +160,7 @@ class CollectionResult:
     cheapest: ProviderResult | None
     return_date: date | None = None
     stop_label: str | None = None
+    credits_used: float = 0.0
     provider_results: dict[str, list[ProviderResult]] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
     provider_diagnostics: dict[str, ProviderSearchDiagnostics] = field(default_factory=dict)
@@ -169,7 +170,6 @@ class PriceCollector:
     """
     Goal B v2:
     - smart date priority
-    - dead route cooldown
     - lower quota waste
     - faster useful coverage
     """
@@ -182,6 +182,7 @@ class PriceCollector:
         on_provider_failure: Callable[[str, BaseException], None] | None = None,
         on_item_started: Callable[[str, str, date, bool], None] | None = None,
         on_item_progress: Callable[[str, str, str, date, bool], None] | None = None,
+        on_credits_used: Callable[[float], None] | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.providers = providers
@@ -189,9 +190,7 @@ class PriceCollector:
         self.on_provider_failure = on_provider_failure
         self.on_item_started = on_item_started
         self.on_item_progress = on_item_progress
-
-        self._route_failures: dict[str, int] = {}
-        self._route_cooldown: dict[str, int] = {}
+        self.on_credits_used = on_credits_used
 
     # --------------------------------------------------
     # DATE PRIORITY
@@ -208,38 +207,6 @@ class PriceCollector:
 
     def _prioritize_dates(self, dates: list[date]) -> list[date]:
         return sorted(set(dates), key=self._score_date)
-
-    # --------------------------------------------------
-    # ROUTE HEALTH
-    # --------------------------------------------------
-
-    def _route_key(
-        self,
-        origin: str,
-        destination: str,
-    ) -> str:
-        return f"{origin}:{destination}"
-
-    def _is_route_cooled(self, key: str) -> bool:
-        remaining = self._route_cooldown.get(key, 0)
-
-        if remaining <= 0:
-            return False
-
-        self._route_cooldown[key] = remaining - 1
-        return True
-
-    def _mark_route_success(self, key: str):
-        self._route_failures[key] = 0
-        self._route_cooldown.pop(key, None)
-
-    def _mark_route_failure(self, key: str):
-        fails = self._route_failures.get(key, 0) + 1
-        self._route_failures[key] = fails
-
-        # cooldown after repeated waste
-        if fails >= 3:
-            self._route_cooldown[key] = min(fails * 2, 12)
 
     def _provider_search_kwargs(
         self,
@@ -581,6 +548,7 @@ class PriceCollector:
         provider_diagnostics: dict[str, ProviderSearchDiagnostics] = {}
         errors: dict[str, str] = {}
         return_date: date | None = None
+        search_credits = 0.0
         requested_stop_mode = self._normalize_stop_mode(max_stops)
         effective_trip_type = "multi_city" if trip_type == "multi_city" else "round_trip"
         provider_origin = search_origin or origin
@@ -704,6 +672,17 @@ class PriceCollector:
                     if self.on_provider_success:
                         self.on_provider_success(provider.name)
 
+                    raw_credits = getattr(diagnostics, "credits_used", None)
+                    attempt_credits = (
+                        round(float(raw_credits), 2)
+                        if isinstance(raw_credits, (int, float))
+                        else None
+                    )
+                    if attempt_credits is not None and attempt_credits > 0:
+                        search_credits = round(search_credits + attempt_credits, 2)
+                        if self.on_credits_used:
+                            self.on_credits_used(attempt_credits)
+
                     session.add(
                         ScrapeLog(
                             route_group_id=route_group_id,
@@ -727,6 +706,7 @@ class PriceCollector:
                                 if final_results
                                 else None
                             ),
+                            credits_used=attempt_credits,
                             duration_ms=elapsed_ms,
                         )
                     )
@@ -738,6 +718,17 @@ class PriceCollector:
                     # body (ScrapingBee's 500 leaks long internal advice). Friendly
                     # text is capped well under the column limit.
                     safe_error = _friendly_error(exc, status)
+
+                    raw_credits = getattr(exc, "credits_used", None)
+                    attempt_credits = (
+                        round(float(raw_credits), 2)
+                        if isinstance(raw_credits, (int, float))
+                        else None
+                    )
+                    if attempt_credits is not None and attempt_credits > 0:
+                        search_credits = round(search_credits + attempt_credits, 2)
+                        if self.on_credits_used:
+                            self.on_credits_used(attempt_credits)
 
                     errors[provider.name] = safe_error
                     if self.on_provider_failure:
@@ -752,6 +743,7 @@ class PriceCollector:
                             provider=provider.name,
                             status=status,
                             offers_found=0,
+                            credits_used=attempt_credits,
                             error_message=safe_error[:300],
                             duration_ms=elapsed_ms,
                         )
@@ -799,6 +791,7 @@ class PriceCollector:
                 if cheapest
                 else None
             ),
+            credits_used=search_credits,
             provider_results=provider_results,
             errors=errors,
             provider_diagnostics=provider_diagnostics,
@@ -933,13 +926,6 @@ class PriceCollector:
                 await session.commit()
 
         async def run_one(search_origin_variant: str, dest: str, leg_variant, depart_date: date):
-            route_key = self._route_key(search_origin_variant, dest)
-
-            if self._is_route_cooled(route_key):
-                if self.on_item_progress:
-                    self.on_item_progress("skipped", origin, dest, depart_date, is_retry)
-                return "skipped", None
-
             if stop_check and stop_check():
                 return "stopped", None
 
@@ -975,7 +961,6 @@ class PriceCollector:
                         return "stopped", None
 
                     if result.cheapest:
-                        self._mark_route_success(route_key)
                         if self.on_item_progress:
                             self.on_item_progress("success", origin, dest, depart_date, is_retry)
                         return "success", result
@@ -985,8 +970,6 @@ class PriceCollector:
                     return "skipped", result
 
                 except Exception as exc:
-                    self._mark_route_failure(route_key)
-
                     log.warning(
                         "collect_single_failed",
                         origin=origin,

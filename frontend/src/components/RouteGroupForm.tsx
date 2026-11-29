@@ -11,6 +11,7 @@ import { getErrorMessage } from "../api/client";
 import { createRouteGroup, updateRouteGroup } from "../api/route-groups";
 import { useToast } from "../context/ToastContext";
 import type { MultiCityLegConfig, RouteGroup, RouteMarket, SpecialSheet, TripType } from "../types/route-group";
+import { computeRunScope, CREDITS_PER_SEARCH } from "../utils/runScope";
 import { STOP_MODE_OPTIONS, stopModeToApi, stopModeToUi, type StopModeId } from "../utils/stopModes";
 import { Button } from "./ui/Button";
 import { Modal } from "./ui/Modal";
@@ -69,7 +70,40 @@ const CURRENCIES: { code: string; name: string }[] = [
   { code: "SGD", name: "Singapore Dollar" },
   { code: "AED", name: "UAE Dirham" },
   { code: "INR", name: "Indian Rupee" },
+  { code: "CHF", name: "Swiss Franc" },
+  { code: "SEK", name: "Swedish Krona" },
+  { code: "NOK", name: "Norwegian Krone" },
+  { code: "DKK", name: "Danish Krone" },
+  { code: "MXN", name: "Mexican Peso" },
+  { code: "NZD", name: "New Zealand Dollar" },
+  { code: "BRL", name: "Brazilian Real" },
+  { code: "ZAR", name: "South African Rand" },
 ];
+const MARKET_DEFAULT_CURRENCY: Record<RouteMarket, string> = {
+  us: "USD",
+  ca: "CAD",
+  uk: "GBP",
+  in: "INR",
+  au: "AUD",
+  ie: "EUR",
+  de: "EUR",
+  fr: "EUR",
+  es: "EUR",
+  it: "EUR",
+  nl: "EUR",
+  ch: "CHF",
+  se: "SEK",
+  no: "NOK",
+  dk: "DKK",
+  fi: "EUR",
+  jp: "JPY",
+  sg: "SGD",
+  ae: "AED",
+  mx: "MXN",
+  nz: "NZD",
+  br: "BRL",
+  za: "ZAR",
+};
 const MARKETS: Array<{ value: RouteMarket; label: string }> = [
   { value: "us", label: "US - United States" },
   { value: "ca", label: "CA - Canada" },
@@ -187,6 +221,9 @@ interface RoutePayload {
   special_sheets: SpecialSheet[];
   multi_city_legs?: MultiCityLegConfig[] | null;
   same_airline_only: boolean;
+  max_stops: number | null;
+  max_leg_duration_minutes: number | null;
+  max_layover_minutes: number | null;
 }
 
 /** Canonical signature of the multi-city leg chain so a legacy group
@@ -223,12 +260,9 @@ function dataWipingChanges(initial: RouteGroup, payload: RoutePayload): string[]
   if (codes(initial.origins) !== codes(payload.origins)) changes.push("Origins");
   if (codes(initial.destinations) !== codes(payload.destinations)) changes.push("Destinations");
   if (initial.nights !== payload.nights) changes.push("Nights");
-  if (initial.days_ahead !== payload.days_ahead) changes.push("Booking window (days)");
   if (initial.trip_type !== payload.trip_type) changes.push("Trip type");
   if (initial.market !== payload.market) changes.push("Market");
   if (initial.currency !== payload.currency) changes.push("Currency");
-  if ((initial.start_date ?? "") !== payload.start_date) changes.push("Travel window from");
-  if ((initial.end_date ?? "") !== payload.end_date) changes.push("Travel window to");
   if (payload.trip_type === "multi_city") {
     const before = chainSignature(initial.multi_city_legs, initial.special_sheets, initial.nights, initial.trip_type);
     const after = chainSignature(payload.multi_city_legs, payload.special_sheets, payload.nights, payload.trip_type);
@@ -237,6 +271,13 @@ function dataWipingChanges(initial: RouteGroup, payload: RoutePayload): string[]
     changes.push("Return leg");
   }
   if (Boolean(initial.same_airline_only) !== payload.same_airline_only) changes.push("Same airline rule");
+  if ((initial.max_stops ?? null) !== (payload.max_stops ?? null)) changes.push("Stops filter");
+  if ((initial.max_layover_minutes ?? null) !== (payload.max_layover_minutes ?? null)) {
+    changes.push("Max layover filter");
+  }
+  if ((initial.max_leg_duration_minutes ?? null) !== (payload.max_leg_duration_minutes ?? null)) {
+    changes.push("Max leg duration filter");
+  }
   return changes;
 }
 
@@ -604,11 +645,46 @@ export function RouteGroupForm({ open, onClose, initial }: RouteGroupFormProps) 
   const isEditing = Boolean(initial);
   const normalizedOrigins = useMemo(() => normalizeCodes(state.mainLeg.from), [state.mainLeg.from]);
   const normalizedDestinations = useMemo(() => normalizeCodes(state.mainLeg.to), [state.mainLeg.to]);
+  const effectiveStartDate = state.startDate || todayIso();
+  const effectiveEndDate =
+    state.endDate || addDaysIso(effectiveStartDate, parsePositiveInt(state.days, 365) - 1);
+  const runScope = useMemo(
+    () =>
+      computeRunScope({
+        tripType: state.tripType,
+        originCount: normalizedOrigins.length,
+        destinationCount: normalizedDestinations.length,
+        legs:
+          state.tripType === "multicity"
+            ? state.extraLegs.map((leg) => ({ origin: leg.origin, destination: leg.destination }))
+            : [],
+        startDate: effectiveStartDate,
+        endDate: effectiveEndDate,
+      }),
+    [
+      state.tripType,
+      normalizedOrigins.length,
+      normalizedDestinations.length,
+      state.extraLegs,
+      effectiveStartDate,
+      effectiveEndDate,
+    ],
+  );
+  const horizonBeyondLimit = useMemo(() => {
+    const maxReachable = addDaysIso(todayIso(), 325);
+    return Boolean(effectiveEndDate && effectiveEndDate > maxReachable);
+  }, [effectiveEndDate]);
 
   async function refreshQueries(groupId?: string) {
     await qc.invalidateQueries({ queryKey: ["route-groups"] });
     if (groupId) {
-      await qc.invalidateQueries({ queryKey: ["route-group", groupId] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["route-group", groupId] }),
+        qc.invalidateQueries({ queryKey: ["route-group-progress", groupId] }),
+        qc.invalidateQueries({ queryKey: ["price-trend", groupId] }),
+        qc.invalidateQueries({ queryKey: ["group-prices", groupId] }),
+        qc.invalidateQueries({ queryKey: ["scrape-health-logs", groupId] }),
+      ]);
     }
   }
 
@@ -695,9 +771,12 @@ export function RouteGroupForm({ open, onClose, initial }: RouteGroupFormProps) 
           );
         }
 
-        // Nights shown on sheets/detail = nights before the FIRST extra leg
-        // (the stay at the outbound destination), like the legacy field.
-        multiCityNights = Math.max(1, cleanedLegs[0]?.nights_before ?? 1);
+        // Total trip duration (sum of stays between legs) so Overview/Excel "Nights"
+        // reflects the full trip length.
+        multiCityNights = Math.max(
+          1,
+          cleanedLegs.reduce((sum, leg) => sum + leg.nights_before, 0),
+        );
 
         const isLegacyShape =
           initial &&
@@ -1066,7 +1145,14 @@ export function RouteGroupForm({ open, onClose, initial }: RouteGroupFormProps) 
               <FieldLabel>Market</FieldLabel>
               <SelectInput
                 value={state.market}
-                onChange={(e) => setState((current) => ({ ...current, market: e.target.value as RouteMarket }))}
+                onChange={(e) => {
+                  const nextMarket = e.target.value as RouteMarket;
+                  setState((current) => ({
+                    ...current,
+                    market: nextMarket,
+                    currency: MARKET_DEFAULT_CURRENCY[nextMarket] ?? current.currency,
+                  }));
+                }}
               >
                 {MARKETS.map((item) => (
                   <option key={item.value} value={item.value}>
@@ -1127,6 +1213,31 @@ export function RouteGroupForm({ open, onClose, initial }: RouteGroupFormProps) 
             />
             Keep this route group active
           </label>
+        ) : null}
+
+        {runScope.total != null && runScope.estimatedCredits != null ? (
+          <div
+            className={runScope.exceedsCap ? "banner banner--danger" : "banner banner--info"}
+            style={{ display: "block", fontSize: 13 }}
+          >
+            <div style={{ fontWeight: 600 }}>
+              Estimated full-run scope:{" "}
+              {runScope.perDate.toLocaleString()} search{runScope.perDate === 1 ? "" : "es"}/day
+              {" × "}
+              {runScope.dates?.toLocaleString()} days ={" "}
+              {runScope.total.toLocaleString()} searches (~
+              {runScope.estimatedCredits.toLocaleString()} credits at {CREDITS_PER_SEARCH}/search)
+            </div>
+            {runScope.exceedsCap ? (
+              <div style={{ marginTop: 4, fontSize: 12 }}>
+                Multi-city leg combinations exceed the backend cap of 40 per date. Reduce airport alternatives before saving.
+              </div>
+            ) : horizonBeyondLimit ? (
+              <div style={{ marginTop: 4, fontSize: 12 }}>
+                Dates more than 325 days ahead are outside KAYAK&apos;s live booking schedule and will be skipped automatically.
+              </div>
+            ) : null}
+          </div>
         ) : null}
 
         {error ? (
