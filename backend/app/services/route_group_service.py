@@ -323,6 +323,10 @@ async def get_progress(session: AsyncSession, group_id: uuid.UUID) -> RouteGroup
             conditions.append(DailyCheapestPrice.origin.in_(expected_origins))
         if expected_destinations:
             conditions.append(DailyCheapestPrice.destination.in_(expected_destinations))
+        if dates:
+            conditions.append(DailyCheapestPrice.depart_date.between(dates[0], dates[-1]))
+        else:
+            conditions.append(DailyCheapestPrice.id.is_(None))
         return (*conditions, *extra_filters)
 
     # Last scraped
@@ -371,7 +375,7 @@ async def get_progress(session: AsyncSession, group_id: uuid.UUID) -> RouteGroup
         for origin, expected in expected_by_origin.items():
             per_origin[origin] = PerOriginProgress(
                 total=expected,
-                collected=len(per_origin_keys.get(origin, set())),
+                collected=min(len(per_origin_keys.get(origin, set())), expected),
             )
         scraped_dates = [d.isoformat() for d in sorted(scraped_date_values)]
     else:
@@ -384,7 +388,10 @@ async def get_progress(session: AsyncSession, group_id: uuid.UUID) -> RouteGroup
                 select(func.count()).where(*_scoped(DailyCheapestPrice.origin == origin))
             )
             collected = collected_result.scalar_one() or 0
-            per_origin[origin] = PerOriginProgress(total=expected, collected=collected)
+            per_origin[origin] = PerOriginProgress(
+                total=expected,
+                collected=min(collected, expected),
+            )
 
         dates_result = await session.execute(
             select(DailyCheapestPrice.depart_date)
@@ -394,7 +401,9 @@ async def get_progress(session: AsyncSession, group_id: uuid.UUID) -> RouteGroup
         )
         scraped_dates = [d.isoformat() for (d,) in dates_result.fetchall()]
 
-    coverage = (dates_with_data / total_dates * 100.0) if total_dates > 0 else 0.0
+    if total_dates > 0:
+        dates_with_data = min(dates_with_data, total_dates)
+    coverage = min(100.0, (dates_with_data / total_dates * 100.0)) if total_dates > 0 else 0.0
 
     date_statuses = await _compute_date_statuses(session, group_id, set(scraped_dates))
 

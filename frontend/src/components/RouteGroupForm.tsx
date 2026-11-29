@@ -11,7 +11,7 @@ import { getErrorMessage } from "../api/client";
 import { createRouteGroup, updateRouteGroup } from "../api/route-groups";
 import { useToast } from "../context/ToastContext";
 import type { MultiCityLegConfig, RouteGroup, RouteMarket, SpecialSheet, TripType } from "../types/route-group";
-import { computeRunScope, CREDITS_PER_SEARCH } from "../utils/runScope";
+import { computeRunScope } from "../utils/runScope";
 import { STOP_MODE_OPTIONS, stopModeToApi, stopModeToUi, type StopModeId } from "../utils/stopModes";
 import { Button } from "./ui/Button";
 import { Modal } from "./ui/Modal";
@@ -1215,27 +1215,37 @@ export function RouteGroupForm({ open, onClose, initial }: RouteGroupFormProps) 
           </label>
         ) : null}
 
-        {runScope.total != null && runScope.estimatedCredits != null ? (
+        {runScope.exceedsCap ? (
+          <div className="banner banner--danger" style={{ display: "block", fontSize: 13 }}>
+            <b>Too many route combinations ({runScope.perDate}/day)</b>
+            Multi-city combinations cannot exceed 40 per date. Reduce alternative airports before saving.
+          </div>
+        ) : runScope.total != null &&
+          runScope.total > 0 &&
+          runScope.estimatedCredits != null ? (
           <div
-            className={runScope.exceedsCap ? "banner banner--danger" : "banner banner--info"}
-            style={{ display: "block", fontSize: 13 }}
+            className="ds-row ds-between ds-wrap ds-gap-2"
+            style={{
+              borderRadius: "var(--r-sm)",
+              border: "1px solid var(--border)",
+              background: "var(--surface-soft)",
+              padding: "9px 14px",
+              fontSize: 12,
+              color: "var(--text-soft)",
+            }}
           >
-            <div style={{ fontWeight: 600 }}>
-              Estimated full-run scope:{" "}
-              {runScope.perDate.toLocaleString()} search{runScope.perDate === 1 ? "" : "es"}/day
-              {" × "}
-              {runScope.dates?.toLocaleString()} days ={" "}
-              {runScope.total.toLocaleString()} searches (~
-              {runScope.estimatedCredits.toLocaleString()} credits at {CREDITS_PER_SEARCH}/search)
-            </div>
-            {runScope.exceedsCap ? (
-              <div style={{ marginTop: 4, fontSize: 12 }}>
-                Multi-city leg combinations exceed the backend cap of 40 per date. Reduce airport alternatives before saving.
-              </div>
-            ) : horizonBeyondLimit ? (
-              <div style={{ marginTop: 4, fontSize: 12 }}>
-                Dates more than 325 days ahead are outside KAYAK&apos;s live booking schedule and will be skipped automatically.
-              </div>
+            <span>
+              Estimated{" "}
+              <strong style={{ color: "var(--ink)", fontWeight: 600 }}>
+                ~{runScope.estimatedCredits.toLocaleString()} credits
+              </strong>
+              {" · "}
+              {runScope.total.toLocaleString()} search{runScope.total === 1 ? "" : "es"}
+            </span>
+            {horizonBeyondLimit ? (
+              <span style={{ color: "var(--muted)" }}>
+                Dates &gt;325d ahead wait until in range
+              </span>
             ) : null}
           </div>
         ) : null}

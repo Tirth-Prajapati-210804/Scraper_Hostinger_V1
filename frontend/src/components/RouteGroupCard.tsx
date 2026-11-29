@@ -143,10 +143,10 @@ export function RouteGroupCard({ group }: RouteGroupCardProps) {
           <>
             <div className="ds-row ds-between" style={{ marginBottom: 6 }}>
               <span style={{ fontSize: 11, color: "var(--muted)" }}>
-                {formatNumber(progress.dates_with_data)} / {formatNumber(progress.total_dates)} scanned
+                {formatNumber(Math.min(progress.dates_with_data, progress.total_dates))} / {formatNumber(progress.total_dates)} scanned
               </span>
               <span style={{ fontSize: 11, fontWeight: 600, color: warn ? "var(--warning)" : "var(--success)" }}>
-                {progress.coverage_percent.toFixed(1)}%
+                {coveragePct.toFixed(1)}%
               </span>
             </div>
             <Bar pct={coveragePct} warn={warn} />

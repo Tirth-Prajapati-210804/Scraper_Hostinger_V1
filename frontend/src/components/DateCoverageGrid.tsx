@@ -189,13 +189,13 @@ export function DateCoverageGrid({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-3 text-sm">
             <span className="font-medium text-slate-700">
-              {formatNumber(progress.dates_with_data)}{" "}
+              {formatNumber(Math.min(progress.dates_with_data, progress.total_dates))}{" "}
               <span className="font-normal text-slate-500">
                 / {formatNumber(progress.total_dates)} dates collected
               </span>
             </span>
             <span className="font-semibold text-brand-600">
-              {progress.coverage_percent.toFixed(1)}%
+              {Math.min(progress.coverage_percent, 100).toFixed(1)}%
             </span>
           </div>
           <p className="text-xs text-slate-500">{formatFreshnessLabel(progress.last_scraped_at)}</p>

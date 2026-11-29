@@ -508,7 +508,7 @@ function DashboardGroupRow({ group }: { group: RouteGroup }) {
             <Bar pct={coverage} warn={coverage <= 90} />
           </div>
           <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-soft)", width: 36, textAlign: "right" }}>
-            {progress ? `${progress.coverage_percent.toFixed(0)}%` : "-"}
+            {progress ? `${coverage.toFixed(0)}%` : "-"}
           </span>
         </div>
       </td>

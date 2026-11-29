@@ -451,3 +451,67 @@ async def test_update_extending_window_keeps_existing_data_and_prunes_outside() 
     assert group.days_ahead == 60
     clear_mock.assert_not_awaited()
     prune_mock.assert_awaited_once_with(session, group)
+
+
+@pytest.mark.asyncio
+async def test_get_progress_caps_coverage_at_100_percent() -> None:
+    from unittest.mock import MagicMock
+
+    group_id = uuid.uuid4()
+    group = RouteGroup(
+        id=group_id,
+        name="BHX to JRO",
+        destination_label="JRO",
+        destinations=["JRO"],
+        origins=["BHX"],
+        nights=10,
+        days_ahead=335,
+        sheet_name_map={"BHX": "BHX"},
+        special_sheets=[],
+        is_active=True,
+        market="uk",
+        currency="GBP",
+        max_stops=1,
+        same_airline_only=True,
+        start_date=None,
+        end_date=None,
+        trip_type="round_trip",
+        user_id=None,
+    )
+
+    def _scalar_result(value):
+        res = MagicMock()
+        res.scalar_one.return_value = value
+        return res
+
+    dates_res = MagicMock()
+    dates_res.fetchall.return_value = []
+
+    session = AsyncMock()
+    # Queries: last_scraped_at, total count (335), per-origin count (335), scraped_dates
+    session.execute = AsyncMock(
+        side_effect=[
+            _scalar_result(None),
+            _scalar_result(335),
+            _scalar_result(335),
+            dates_res,
+        ]
+    )
+
+    with (
+        patch.object(route_group_service, "get_by_id", AsyncMock(return_value=group)),
+        patch.object(route_group_service, "_horizon_days_cap", return_value=325),
+        patch.object(route_group_service, "_compute_date_statuses", AsyncMock(return_value={})),
+        patch.object(
+            route_group_service,
+            "_compute_scrape_health",
+            AsyncMock(return_value=route_group_service.ScrapeHealth(status="ok")),
+        ),
+    ):
+        progress = await route_group_service.get_progress(session=session, group_id=group_id)
+
+    assert progress is not None
+    assert progress.total_dates == 326
+    assert progress.dates_with_data == 326
+    assert progress.coverage_percent == 100.0
+    assert progress.per_origin["BHX"].collected == 326
