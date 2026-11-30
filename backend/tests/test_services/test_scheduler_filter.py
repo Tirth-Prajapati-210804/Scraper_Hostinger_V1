@@ -996,3 +996,46 @@ async def test_toggle_scheduler_route_persists_setting() -> None:
     assert added.key == "scheduler_enabled"
     assert added.value == "false"
     session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_health_ready_returns_200_when_auto_scheduler_paused() -> None:
+    from unittest.mock import patch
+    from starlette.requests import Request
+    from app.core.app_factory import create_app
+    from app.core.config import Settings
+    import app.db.health as db_health
+    import app.db.session as db_session
+
+    settings = Settings(
+        database_url="postgresql+asyncpg://postgres:postgres@localhost:5432/test",
+        jwt_secret_key="x" * 32,
+        admin_email="admin@example.com",
+        admin_password="StrongPassword123!",
+        scheduler_enabled=True,
+    )
+    app = create_app(settings)
+    app.state.settings = settings
+    app.state.provider_registry = MagicMock(status=MagicMock(return_value={"scrapedo": "configured"}))
+
+    scheduler = MagicMock()
+    scheduler.is_running = False
+    scheduler.auto_enabled = False
+    app.state.scheduler = scheduler
+
+    route = next(r for r in app.routes if getattr(r, "path", None) == "/health/ready")
+    scope = {"type": "http", "method": "GET", "path": "/health/ready", "headers": [], "app": app}
+    req = Request(scope)
+    req.state.request_id = "test-req"
+
+    fake_session_cm = MagicMock()
+    fake_session_cm.__aenter__ = AsyncMock(return_value=AsyncMock())
+    fake_session_cm.__aexit__ = AsyncMock(return_value=None)
+
+    with (
+        patch.object(db_session, "AsyncSessionLocal", MagicMock(return_value=fake_session_cm)),
+        patch.object(db_health, "check_db", AsyncMock(return_value=True)),
+    ):
+        resp = await route.endpoint(req)
+
+    assert resp.status_code == 200

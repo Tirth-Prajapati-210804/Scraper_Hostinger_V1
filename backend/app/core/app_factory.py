@@ -202,8 +202,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         s: Settings = request.app.state.settings
         registry = request.app.state.provider_registry
         provider_status = registry.status()
-        scheduler_running = request.app.state.scheduler.is_running
-        scheduler_ready = (not s.scheduler_enabled) or scheduler_running
+        scheduler = request.app.state.scheduler
+        scheduler_running = scheduler.is_running
+        auto_expected = getattr(scheduler, "auto_enabled", s.scheduler_enabled)
+        scheduler_ready = (not auto_expected) or scheduler_running
         ready = db_ok and scheduler_ready
 
         return JSONResponse(

@@ -108,6 +108,10 @@ class FlightScheduler:
         return self._is_running and self.scheduler.running and self._auto_enabled
 
     @property
+    def auto_enabled(self) -> bool:
+        return self._auto_enabled
+
+    @property
     def is_collecting(self) -> bool:
         return self._is_collecting
 
