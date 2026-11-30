@@ -30,6 +30,8 @@ def _enforce_scrape_rate_limit(request: Request, user: User, scope: str) -> None
     client_ip = unwrap_client_host(
         request.headers.get("x-forwarded-for"),
         fallback=lambda: request.client.host if request.client else "unknown",
+        real_ip=request.headers.get("x-real-ip"),
+        cf_connecting_ip=request.headers.get("cf-connecting-ip"),
     )
     key = build_rate_limit_key("scrape", scope, client_ip, user.id)
     retry_after = _scrape_rate_limiter.hit(

@@ -23,6 +23,8 @@ def _build_client_key(request: Request, email: str) -> str:
     client_ip = unwrap_client_host(
         request.headers.get("x-forwarded-for"),
         fallback=lambda: request.client.host if request.client else "unknown",
+        real_ip=request.headers.get("x-real-ip"),
+        cf_connecting_ip=request.headers.get("cf-connecting-ip"),
     )
     return build_rate_limit_key("login", client_ip, email)
 

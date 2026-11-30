@@ -1,16 +1,5 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
-
-interface SidebarState {
-  /** Desktop: narrow (icon-only) vs full-width sidebar. */
-  collapsed: boolean;
-  toggle: () => void;
-  /** Mobile: whether the slide-in nav drawer is open. */
-  mobileOpen: boolean;
-  openMobile: () => void;
-  closeMobile: () => void;
-}
-
-const SidebarContext = createContext<SidebarState | null>(null);
+import { useState, type ReactNode } from "react";
+import { SidebarContext } from "./useSidebar";
 
 const STORAGE_KEY = "fh.sidebar.collapsed";
 
@@ -43,18 +32,4 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
       {children}
     </SidebarContext.Provider>
   );
-}
-
-export function useSidebar(): SidebarState {
-  const ctx = useContext(SidebarContext);
-  if (!ctx) {
-    return {
-      collapsed: false,
-      toggle: () => {},
-      mobileOpen: false,
-      openMobile: () => {},
-      closeMobile: () => {},
-    };
-  }
-  return ctx;
 }

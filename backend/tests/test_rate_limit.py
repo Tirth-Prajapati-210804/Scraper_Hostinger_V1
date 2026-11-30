@@ -1,8 +1,6 @@
 """Tests for app.core.rate_limit — sliding window rate limiter."""
 from __future__ import annotations
 
-import time
-
 from app.core.rate_limit import (
     SlidingWindowRateLimiter,
     build_rate_limit_key,
@@ -110,8 +108,70 @@ def test_unwrap_without_forwarded_for() -> None:
 
 
 def test_unwrap_with_multiple_forwarded_ips() -> None:
-    result = unwrap_client_host("10.0.0.1, 192.168.1.1", fallback=lambda: "172.16.0.1")
-    assert "10.0.0.1" in result
+    # Rightmost proxy-appended IP must be chosen over a client-spoofable leftmost IP.
+    result = unwrap_client_host("1.2.3.4, 198.51.100.77", fallback=lambda: "172.16.0.1")
+    assert "198.51.100.77" in result
+    assert "1.2.3.4" not in result
+
+
+def test_unwrap_prefers_real_ip_over_spoofed_forwarded_for() -> None:
+    result = unwrap_client_host(
+        "1.2.3.4, 198.51.100.77",
+        fallback=lambda: "172.16.0.1",
+        real_ip="198.51.100.77",
+    )
+    assert result == "198.51.100.77|172.16.0.1"
+
+
+def test_unwrap_unwraps_cf_connecting_ip_only_from_cloudflare_peer() -> None:
+    trusted = unwrap_client_host(
+        "1.2.3.4, 198.51.100.10, 104.16.0.1",
+        fallback=lambda: "172.16.0.1",
+        real_ip="104.16.0.1",
+        cf_connecting_ip="198.51.100.10",
+    )
+    assert trusted == "198.51.100.10|172.16.0.1"
+
+    spoofed_direct_to_nginx = unwrap_client_host(
+        "1.2.3.4, 203.0.113.55",
+        fallback=lambda: "172.16.0.1",
+        real_ip="203.0.113.55",
+        cf_connecting_ip="9.9.9.9",
+    )
+    assert spoofed_direct_to_nginx == "203.0.113.55|172.16.0.1"
+
+
+def test_unwrap_ignores_proxy_headers_on_untrusted_direct_connection() -> None:
+    result = unwrap_client_host(
+        "1.2.3.4",
+        fallback=lambda: "203.0.113.99",
+        real_ip="5.6.7.8",
+        cf_connecting_ip="9.9.9.9",
+    )
+    assert result == "203.0.113.99"
+
+
+def test_limiter_prunes_empty_and_expired_keys(monkeypatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("app.core.rate_limit.monotonic", lambda: now[0])
+
+    limiter = SlidingWindowRateLimiter()
+    limiter.retry_after("never-added", limit=5, window_seconds=60)
+    assert limiter._entries == {}
+
+    limiter.hit("k1", limit=3, window_seconds=60)
+    assert "k1" in limiter._entries
+
+    now[0] = 1070.0
+    assert limiter.retry_after("k1", limit=3, window_seconds=60) == 0
+    assert "k1" not in limiter._entries
+
+    # Trigger background sweep once entry count reaches threshold.
+    for i in range(520):
+        limiter.add(f"old-{i}", window_seconds=60)
+    now[0] = 1200.0
+    limiter.add("fresh", window_seconds=60)
+    assert list(limiter._entries.keys()) == ["fresh"]
 
 
 def test_unwrap_rejects_invalid_forwarded_for() -> None:

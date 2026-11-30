@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     debug: bool = False
     api_v1_prefix: str = "/api/v1"
     cors_origins: str = "http://localhost:5173"
-    cors_origin_regex: str = r"^https://([a-z0-9-]+\.)*vercel\.app$"
+    cors_origin_regex: str = ""
     allowed_hosts: str = (
         "localhost,127.0.0.1,test,backend,frontend," "*.onrender.com,*.vercel.app"
     )

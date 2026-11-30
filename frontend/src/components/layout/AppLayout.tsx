@@ -1,7 +1,7 @@
 import { type ReactNode } from "react";
 import { Menu } from "lucide-react";
 import { useLocation, useMatch } from "react-router-dom";
-import { useSidebar } from "../../context/SidebarContext";
+import { useSidebar } from "../../context/useSidebar";
 import { Sidebar } from "./Sidebar";
 
 function usePageTitle(): string {

@@ -10,7 +10,7 @@ import {
 import { NavLink } from "react-router-dom";
 
 import { useAuth } from "../../context/AuthContext";
-import { useSidebar } from "../../context/SidebarContext";
+import { useSidebar } from "../../context/useSidebar";
 import { cn } from "../../utils/cn";
 
 const BASE_NAV = [

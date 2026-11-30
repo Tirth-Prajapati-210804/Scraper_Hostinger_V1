@@ -48,10 +48,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-
-function cx(...a: Array<string | false | null | undefined>): string {
-  return a.filter(Boolean).join(" ");
-}
+import { cx } from "./cx";
 
 /* ----- Icon ------------------------------------------------------------- */
 const ICONS: Record<string, LucideIcon> = {
@@ -347,5 +344,3 @@ export function Banner({ tone = "warn", title, children, icon = "alert" }: { ton
     </div>
   );
 }
-
-export { cx };
