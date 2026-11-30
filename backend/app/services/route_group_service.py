@@ -405,6 +405,13 @@ async def get_progress(session: AsyncSession, group_id: uuid.UUID) -> RouteGroup
         dates_with_data = min(dates_with_data, total_dates)
     coverage = min(100.0, (dates_with_data / total_dates * 100.0)) if total_dates > 0 else 0.0
 
+    credits_result = await session.execute(
+        select(func.coalesce(func.sum(ScrapeLog.credits_used), 0.0)).where(
+            ScrapeLog.route_group_id == group_id
+        )
+    )
+    credits_used = round(float(credits_result.scalar_one() or 0.0), 2)
+
     date_statuses = await _compute_date_statuses(session, group_id, set(scraped_dates))
 
     health = await _compute_scrape_health(session, group_id, has_any_data=dates_with_data > 0)
@@ -415,6 +422,7 @@ async def get_progress(session: AsyncSession, group_id: uuid.UUID) -> RouteGroup
         total_dates=total_dates,
         dates_with_data=dates_with_data,
         coverage_percent=round(coverage, 2),
+        credits_used=credits_used,
         last_scraped_at=last_scraped_at,
         effective_end_date=dates[-1] if dates else None,
         per_origin=per_origin,

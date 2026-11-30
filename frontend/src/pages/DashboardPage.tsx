@@ -13,6 +13,7 @@ import {
 } from "../api/collection";
 import { getErrorMessage } from "../api/client";
 import {
+  deleteRouteGroup,
   downloadExport,
   getRouteGroupProgress,
   listRouteGroups,
@@ -20,6 +21,7 @@ import {
 } from "../api/route-groups";
 import { fetchHealth, fetchOverviewStats } from "../api/stats";
 import { CollectionProgressBar } from "../components/CollectionProgressBar";
+import { DeleteRouteGroupModal } from "../components/DeleteRouteGroupModal";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { ProviderStatus } from "../components/ProviderStatus";
 import { RouteGroupCard } from "../components/RouteGroupCard";
@@ -479,6 +481,8 @@ function DashboardGroupRow({ group }: { group: RouteGroup }) {
   const { showToast } = useToast();
   const [downloading, setDownloading] = useState(false);
   const [triggering, setTriggering] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const progressQuery = useQuery({
     queryKey: ["route-group-progress", group.id],
@@ -488,6 +492,7 @@ function DashboardGroupRow({ group }: { group: RouteGroup }) {
 
   const progress = progressQuery.data;
   const coverage = progress ? Math.min(progress.coverage_percent, 100) : 0;
+  const creditsDisplay = progress ? formatNumber(Math.round(progress.credits_used ?? 0)) : "-";
   const routeLabel = `${group.origins[0] ?? "-"}->${group.destinations[0] ?? "-"}`;
   const tripType =
     group.trip_type === "multi_city"
@@ -529,41 +534,80 @@ function DashboardGroupRow({ group }: { group: RouteGroup }) {
     }
   }
 
+  async function handleDelete() {
+    setDeleting(true);
+    try {
+      await deleteRouteGroup(group.id);
+      showToast(`Deleted "${group.name}"`, "success");
+      setConfirmDelete(false);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["route-groups"] }),
+        qc.invalidateQueries({ queryKey: ["stats"] }),
+      ]);
+    } catch (err) {
+      showToast(getErrorMessage(err, "Failed to delete route group"), "error");
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   return (
-    <tr
-      onClick={() => navigate(`/route-groups/${group.id}`)}
-      className="clickable"
-    >
-      <td>
-        <div style={{ fontWeight: 600, color: "var(--ink)" }}>{group.name}</div>
-        <div style={{ fontSize: 11, color: "var(--muted)" }}>{group.destination_label}</div>
-      </td>
-      <td><span className="codetag">{routeLabel}</span></td>
-      <td><span className="badge badge--accent">{tripType}</span></td>
-      <td style={{ minWidth: 130 }}>
-        <div className="ds-row ds-gap-2">
-          <div className="ds-grow">
-            <Bar pct={coverage} warn={coverage <= 90} />
+    <>
+      <tr
+        onClick={() => navigate(`/route-groups/${group.id}`)}
+        className="clickable"
+      >
+        <td>
+          <div style={{ fontWeight: 600, color: "var(--ink)" }}>{group.name}</div>
+          <div style={{ fontSize: 11, color: "var(--muted)" }}>{group.destination_label}</div>
+        </td>
+        <td><span className="codetag">{routeLabel}</span></td>
+        <td><span className="badge badge--accent">{tripType}</span></td>
+        <td style={{ minWidth: 130 }}>
+          <div className="ds-row ds-gap-2">
+            <div className="ds-grow">
+              <Bar pct={coverage} warn={coverage <= 90} />
+            </div>
+            <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-soft)", width: 36, textAlign: "right" }}>
+              {progress ? `${coverage.toFixed(0)}%` : "-"}
+            </span>
           </div>
-          <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-soft)", width: 36, textAlign: "right" }}>
-            {progress ? `${coverage.toFixed(0)}%` : "-"}
+        </td>
+        <td style={{ color: "var(--text-soft)" }}>{creditsDisplay}</td>
+        <td style={{ color: "var(--text-soft)" }}>{group.days_ahead}d</td>
+        <td><span className="badge badge--neutral">{group.currency}</span></td>
+        <td>
+          <span className={`badge badge--${group.is_active ? "success" : "warning"}`}>
+            {group.is_active ? "Active" : "Paused"}
           </span>
-        </div>
-      </td>
-      <td style={{ color: "var(--text-soft)" }}>{group.days_ahead}d</td>
-      <td><span className="badge badge--neutral">{group.currency}</span></td>
-      <td>
-        <span className={`badge badge--${group.is_active ? "success" : "warning"}`}>
-          {group.is_active ? "Active" : "Paused"}
-        </span>
-      </td>
-      <td onClick={(event) => event.stopPropagation()}>
-        <div className="ds-row ds-gap-1">
-          <IconBtn icon="refresh" title="Trigger scrape" onClick={handleTrigger} spinning={triggering} />
-          <IconBtn icon="download" title="Download export" onClick={handleDownload} disabled={downloading} />
-        </div>
-      </td>
-    </tr>
+        </td>
+        <td onClick={(event) => event.stopPropagation()}>
+          <div className="ds-row ds-gap-1">
+            <IconBtn icon="refresh" title="Trigger scrape" onClick={handleTrigger} spinning={triggering} />
+            <IconBtn icon="download" title="Download export" onClick={handleDownload} disabled={downloading} />
+            <IconBtn
+              icon="trash"
+              title="Delete route group"
+              className="iconbtn--danger"
+              onClick={() => setConfirmDelete(true)}
+            />
+          </div>
+        </td>
+      </tr>
+
+      {confirmDelete ? (
+        <tr>
+          <td colSpan={9} style={{ padding: 0, border: "none" }}>
+            <DeleteRouteGroupModal
+              group={group}
+              deleting={deleting}
+              onClose={() => setConfirmDelete(false)}
+              onConfirm={handleDelete}
+            />
+          </td>
+        </tr>
+      ) : null}
+    </>
   );
 }
 
@@ -612,7 +656,7 @@ function RouteGroupTableSection({
         <table className="tbl">
           <thead>
             <tr>
-              {["Group", "Route", "Type", "Coverage", "Window", "Currency", "Status", ""].map((heading) => (
+              {["Group", "Route", "Type", "Coverage", "Credits", "Window", "Currency", "Status", ""].map((heading) => (
                 <th key={heading}>{heading}</th>
               ))}
             </tr>

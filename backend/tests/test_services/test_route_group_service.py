@@ -488,13 +488,14 @@ async def test_get_progress_caps_coverage_at_100_percent() -> None:
     dates_res.fetchall.return_value = []
 
     session = AsyncMock()
-    # Queries: last_scraped_at, total count (335), per-origin count (335), scraped_dates
+    # Queries: last_scraped_at, total count (335), per-origin count (335), scraped_dates, credits_used
     session.execute = AsyncMock(
         side_effect=[
             _scalar_result(None),
             _scalar_result(335),
             _scalar_result(335),
             dates_res,
+            _scalar_result(6480.0),
         ]
     )
 
@@ -514,4 +515,5 @@ async def test_get_progress_caps_coverage_at_100_percent() -> None:
     assert progress.total_dates == 326
     assert progress.dates_with_data == 326
     assert progress.coverage_percent == 100.0
+    assert progress.credits_used == 6480.0
     assert progress.per_origin["BHX"].collected == 326

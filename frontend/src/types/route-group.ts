@@ -75,6 +75,7 @@ export interface RouteGroupProgress {
   total_dates: number;
   dates_with_data: number;
   coverage_percent: number;
+  credits_used?: number;
   last_scraped_at: string | null;
   effective_end_date?: string | null;
   per_origin: Record<string, { total: number; collected: number }>;

@@ -388,6 +388,7 @@ class RouteGroupProgress(BaseModel):
     total_dates: int
     dates_with_data: int
     coverage_percent: float
+    credits_used: float = 0.0
     last_scraped_at: datetime | None
     effective_end_date: date | None = None
     per_origin: dict[str, PerOriginProgress]

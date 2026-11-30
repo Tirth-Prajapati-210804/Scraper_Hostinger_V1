@@ -108,6 +108,7 @@
   transition: background .12s, color .12s, border-color .12s;
 }
 .iconbtn:hover { background: var(--surface-soft); color: var(--ink); border-color: var(--border-strong); }
+.iconbtn--danger:hover { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-bd); }
 .iconbtn svg { width: 15px; height: 15px; }
 
 /* Badges & pills */
