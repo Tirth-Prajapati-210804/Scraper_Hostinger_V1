@@ -63,6 +63,7 @@ class FlightScheduler:
         self.scheduler = AsyncIOScheduler(timezone="UTC")
 
         self._is_running = False
+        self._auto_enabled = bool(settings.scheduler_enabled)
         self._is_collecting = False
         self._stop_requested = False
         self._consecutive_blocks = 0
@@ -104,7 +105,7 @@ class FlightScheduler:
 
     @property
     def is_running(self) -> bool:
-        return self._is_running and self.scheduler.running
+        return self._is_running and self.scheduler.running and self._auto_enabled
 
     @property
     def is_collecting(self) -> bool:
@@ -328,9 +329,9 @@ class FlightScheduler:
     # START
     # --------------------------------------------------
 
-    def start(self) -> None:
-        if not self.settings.scheduler_enabled:
-            return
+    def start(self, *, auto_enabled: bool | None = None) -> None:
+        if auto_enabled is not None:
+            self._auto_enabled = bool(auto_enabled)
 
         self.scheduler.add_job(
             self.run_collection_cycle,
@@ -352,13 +353,45 @@ class FlightScheduler:
             replace_existing=True,
         )
 
-        self.scheduler.start()
+        if not self.scheduler.running:
+            self.scheduler.start()
         self._is_running = True
+
+        if not self._auto_enabled:
+            self.scheduler.pause_job("flight_collection")
 
         log.info(
             "scheduler_started",
             interval=self.settings.scheduler_interval_minutes,
+            auto_enabled=self._auto_enabled,
         )
+
+    def set_auto_enabled(self, enabled: bool) -> bool:
+        """Pause or resume the automatic interval collection job without blocking manual triggers."""
+        self._auto_enabled = bool(enabled)
+        if not self.scheduler.running:
+            self.start(auto_enabled=self._auto_enabled)
+            return self.is_running
+
+        job = self.scheduler.get_job("flight_collection")
+        if job is None:
+            self.scheduler.add_job(
+                self.run_collection_cycle,
+                trigger="interval",
+                minutes=self.settings.scheduler_interval_minutes,
+                id="flight_collection",
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+
+        if self._auto_enabled:
+            self.scheduler.resume_job("flight_collection")
+        else:
+            self.scheduler.pause_job("flight_collection")
+
+        log.info("scheduler_auto_toggled", auto_enabled=self._auto_enabled)
+        return self.is_running
 
     async def stop(self) -> None:
         self.request_stop()

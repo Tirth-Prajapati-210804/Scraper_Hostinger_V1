@@ -938,3 +938,61 @@ async def test_pause_group_if_exhausted_skips_already_paused_group() -> None:
 
     assert paused is False
     scheduler._filter_already_scraped.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_set_auto_enabled_pauses_and_resumes_interval_job() -> None:
+    scheduler = make_scheduler()
+    scheduler.settings.scheduler_enabled = True
+    scheduler.settings.scheduler_interval_minutes = 60
+    scheduler.start(auto_enabled=True)
+    try:
+        assert scheduler.is_running is True
+        job = scheduler.scheduler.get_job("flight_collection")
+        assert job is not None
+        assert job.next_run_time is not None
+
+        assert scheduler.set_auto_enabled(False) is False
+        assert scheduler.is_running is False
+        job = scheduler.scheduler.get_job("flight_collection")
+        assert job is not None
+        assert job.next_run_time is None
+
+        assert scheduler.set_auto_enabled(True) is True
+        assert scheduler.is_running is True
+        job = scheduler.scheduler.get_job("flight_collection")
+        assert job is not None
+        assert job.next_run_time is not None
+    finally:
+        await scheduler.stop()
+
+
+@pytest.mark.asyncio
+async def test_toggle_scheduler_route_persists_setting() -> None:
+    from app.api.v1.routes.collection import SchedulerToggleRequest, toggle_scheduler
+    from app.models.app_setting import AppSetting
+
+    scheduler = MagicMock()
+    scheduler.set_auto_enabled.return_value = False
+    request = MagicMock()
+    request.app.state.scheduler = scheduler
+
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=None)
+    session.add = MagicMock()
+    session.commit = AsyncMock()
+
+    res = await toggle_scheduler(
+        body=SchedulerToggleRequest(enabled=False),
+        request=request,
+        session=session,
+        _=MagicMock(),
+    )
+
+    assert res == {"status": "paused", "enabled": False, "scheduler_running": False}
+    scheduler.set_auto_enabled.assert_called_once_with(False)
+    added = session.add.call_args.args[0]
+    assert isinstance(added, AppSetting)
+    assert added.key == "scheduler_enabled"
+    assert added.value == "false"
+    session.commit.assert_awaited_once()

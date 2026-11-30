@@ -43,6 +43,17 @@ export async function stopCollection(): Promise<{ status: string }> {
   return res.data;
 }
 
+export async function setSchedulerEnabled(
+  enabled: boolean,
+): Promise<{ status: string; enabled: boolean; scheduler_running: boolean }> {
+  const res = await api.post<{
+    status: string;
+    enabled: boolean;
+    scheduler_running: boolean;
+  }>("/api/v1/collection/scheduler", { enabled });
+  return res.data;
+}
+
 export async function triggerGroupCollection(
   groupId: string,
 ): Promise<{ status: string; group_id?: string }> {

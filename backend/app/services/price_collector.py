@@ -555,204 +555,210 @@ class PriceCollector:
         # Honor the per-group toggle (it used to be force-overridden to True here).
         same_airline_only = bool(same_airline_only)
 
-        async with self.session_factory() as session:
-            for provider in self.providers:
-                start = time.monotonic()
+        pending_logs: list[ScrapeLog] = []
+        for provider in self.providers:
+            start = time.monotonic()
 
-                try:
-                    if effective_trip_type == "multi_city":
-                        stay_nights = nights or 1
-                        if not return_origin and not extra_legs:
-                            raise RuntimeError("multi_city collection requires a return origin.")
+            try:
+                if effective_trip_type == "multi_city":
+                    stay_nights = nights or 1
+                    if not return_origin and not extra_legs:
+                        raise RuntimeError("multi_city collection requires a return origin.")
 
-                        if extra_legs:
-                            # Final homebound leg date = depart + each leg's
-                            # nights_before, chained (client's own arithmetic).
-                            return_date = depart_date
-                            for extra in extra_legs:
-                                return_date = return_date + timedelta(
-                                    days=max(1, int(extra.nights_before))
-                                )
-                        else:
-                            return_date = _derive_return_date(depart_date, stay_nights)
-                        outcome = await self._search_with_diagnostics(
-                            provider,
-                            trip_type=effective_trip_type,
-                            origin=provider_origin,
-                            destination=destination,
-                            depart_date=depart_date,
-                            currency=currency,
-                            requested_stop_mode=requested_stop_mode,
-                            market=market,
-                            nights=stay_nights,
-                            return_origin=return_origin,
-                            return_date=return_date,
-                            same_airline_only=same_airline_only,
-                            extra_legs=extra_legs,
-                            max_leg_duration_minutes=max_leg_duration_minutes,
-                            max_layover_minutes=max_layover_minutes,
-                        )
+                    if extra_legs:
+                        # Final homebound leg date = depart + each leg's
+                        # nights_before, chained (client's own arithmetic).
+                        return_date = depart_date
+                        for extra in extra_legs:
+                            return_date = return_date + timedelta(
+                                days=max(1, int(extra.nights_before))
+                            )
                     else:
-                        stay_nights = nights or 3
                         return_date = _derive_return_date(depart_date, stay_nights)
-                        outcome = await self._search_with_diagnostics(
-                            provider,
-                            trip_type=effective_trip_type,
-                            origin=provider_origin,
-                            destination=destination,
-                            depart_date=depart_date,
-                            currency=currency,
-                            requested_stop_mode=requested_stop_mode,
-                            market=market,
-                            nights=stay_nights,
-                            return_origin=return_origin,
-                            return_date=return_date,
-                            same_airline_only=same_airline_only,
-                            max_leg_duration_minutes=max_leg_duration_minutes,
-                            max_layover_minutes=max_layover_minutes,
-                        )
-
-                    raw_results = list(outcome.results)
-                    diagnostics = outcome.diagnostics
-                    provider_raw_offers_found = diagnostics.raw_offers_found
-                    after_stop = self._exact_stop_results_only(raw_results, requested_stop_mode, effective_trip_type)
-                    filtered_by_stop_count = max(0, len(raw_results) - len(after_stop))
-                    after_duration = self._duration_results_only(
-                        after_stop,
-                        max_leg_duration_minutes,
-                        effective_trip_type,
+                    outcome = await self._search_with_diagnostics(
+                        provider,
+                        trip_type=effective_trip_type,
+                        origin=provider_origin,
+                        destination=destination,
+                        depart_date=depart_date,
+                        currency=currency,
+                        requested_stop_mode=requested_stop_mode,
+                        market=market,
+                        nights=stay_nights,
+                        return_origin=return_origin,
+                        return_date=return_date,
+                        same_airline_only=same_airline_only,
+                        extra_legs=extra_legs,
+                        max_leg_duration_minutes=max_leg_duration_minutes,
+                        max_layover_minutes=max_layover_minutes,
                     )
-                    filtered_by_duration = max(0, len(after_stop) - len(after_duration))
-                    final_results = after_duration
-                    filtered_by_same_airline = 0
+                else:
+                    stay_nights = nights or 3
+                    return_date = _derive_return_date(depart_date, stay_nights)
+                    outcome = await self._search_with_diagnostics(
+                        provider,
+                        trip_type=effective_trip_type,
+                        origin=provider_origin,
+                        destination=destination,
+                        depart_date=depart_date,
+                        currency=currency,
+                        requested_stop_mode=requested_stop_mode,
+                        market=market,
+                        nights=stay_nights,
+                        return_origin=return_origin,
+                        return_date=return_date,
+                        same_airline_only=same_airline_only,
+                        max_leg_duration_minutes=max_leg_duration_minutes,
+                        max_layover_minutes=max_layover_minutes,
+                    )
 
-                    if same_airline_only:
-                        same_airline_results = self._same_airline_results_only(final_results)
-                        filtered_by_same_airline = max(0, len(final_results) - len(same_airline_results))
-                        final_results = same_airline_results
+                raw_results = list(outcome.results)
+                diagnostics = outcome.diagnostics
+                provider_raw_offers_found = diagnostics.raw_offers_found
+                after_stop = self._exact_stop_results_only(raw_results, requested_stop_mode, effective_trip_type)
+                filtered_by_stop_count = max(0, len(raw_results) - len(after_stop))
+                after_duration = self._duration_results_only(
+                    after_stop,
+                    max_leg_duration_minutes,
+                    effective_trip_type,
+                )
+                filtered_by_duration = max(0, len(after_stop) - len(after_duration))
+                final_results = after_duration
+                filtered_by_same_airline = 0
 
-                    elapsed_ms = int((time.monotonic() - start) * 1000)
+                if same_airline_only:
+                    same_airline_results = self._same_airline_results_only(final_results)
+                    filtered_by_same_airline = max(0, len(final_results) - len(same_airline_results))
+                    final_results = same_airline_results
 
-                    detected_currency = self._detected_currency_label(raw_results or final_results)
-                    result_reason = diagnostics.result_reason
-                    if final_results:
-                        result_reason = "success"
-                    elif raw_results:
-                        requested_currency = currency.strip().upper()
-                        detected_currencies = {
-                            str(result.currency).strip().upper()
-                            for result in raw_results
-                            if str(result.currency).strip()
-                        }
-                        if (
-                            requested_currency
-                            and detected_currencies
-                            and requested_currency not in detected_currencies
-                        ):
-                            result_reason = "market_mismatch"
-                        else:
-                            result_reason = "filtered_out"
+                elapsed_ms = int((time.monotonic() - start) * 1000)
+
+                detected_currency = self._detected_currency_label(raw_results or final_results)
+                result_reason = diagnostics.result_reason
+                if final_results:
+                    result_reason = "success"
+                elif raw_results:
+                    requested_currency = currency.strip().upper()
+                    detected_currencies = {
+                        str(result.currency).strip().upper()
+                        for result in raw_results
+                        if str(result.currency).strip()
+                    }
+                    if (
+                        requested_currency
+                        and detected_currencies
+                        and requested_currency not in detected_currencies
+                    ):
+                        result_reason = "market_mismatch"
                     else:
-                        result_reason = result_reason or (
-                            "extract_failed"
-                            if diagnostics.visible_results_found or diagnostics.summary_price_found
-                            else "page_empty"
-                        )
-
-                    diagnostics.result_reason = result_reason
-                    diagnostics.raw_offers_found = max(provider_raw_offers_found, len(raw_results))
-                    diagnostics.eligible_offers_found = len(final_results)
-                    diagnostics.requested_market = market
-                    diagnostics.requested_currency = currency
-                    diagnostics.detected_currencies = [detected_currency] if detected_currency else []
-                    provider_diagnostics[provider.name] = diagnostics
-
-                    provider_results[provider.name] = final_results
-                    all_results.extend(final_results)
-                    if self.on_provider_success:
-                        self.on_provider_success(provider.name)
-
-                    raw_credits = getattr(diagnostics, "credits_used", None)
-                    attempt_credits = (
-                        round(float(raw_credits), 2)
-                        if isinstance(raw_credits, (int, float))
-                        else None
-                    )
-                    if attempt_credits is not None and attempt_credits > 0:
-                        search_credits = round(search_credits + attempt_credits, 2)
-                        if self.on_credits_used:
-                            self.on_credits_used(attempt_credits)
-
-                    session.add(
-                        ScrapeLog(
-                            route_group_id=route_group_id,
-                            origin=origin,
-                            destination=destination,
-                            depart_date=depart_date,
-                            provider=provider.name,
-                            status="success" if final_results else "no_results",
-                            offers_found=len(final_results),
-                            result_reason=result_reason,
-                            raw_offers_found=diagnostics.raw_offers_found,
-                            eligible_offers_found=len(final_results),
-                            filtered_by_stop_count=filtered_by_stop_count,
-                            filtered_by_same_airline=filtered_by_same_airline,
-                            filtered_by_duration=filtered_by_duration,
-                            requested_market=market,
-                            requested_currency=currency,
-                            detected_currency=detected_currency,
-                            cheapest_price=(
-                                min(final_results, key=self._result_sort_key).price
-                                if final_results
-                                else None
-                            ),
-                            credits_used=attempt_credits,
-                            duration_ms=elapsed_ms,
-                        )
+                        result_reason = "filtered_out"
+                else:
+                    result_reason = result_reason or (
+                        "extract_failed"
+                        if diagnostics.visible_results_found or diagnostics.summary_price_found
+                        else "page_empty"
                     )
 
-                except Exception as exc:
-                    elapsed_ms = int((time.monotonic() - start) * 1000)
-                    status = _classify_exception(exc)
-                    # Store a SHORT, plain-English reason -- never the raw provider
-                    # body (ScrapingBee's 500 leaks long internal advice). Friendly
-                    # text is capped well under the column limit.
-                    safe_error = _friendly_error(exc, status)
+                diagnostics.result_reason = result_reason
+                diagnostics.raw_offers_found = max(provider_raw_offers_found, len(raw_results))
+                diagnostics.eligible_offers_found = len(final_results)
+                diagnostics.requested_market = market
+                diagnostics.requested_currency = currency
+                diagnostics.detected_currencies = [detected_currency] if detected_currency else []
+                provider_diagnostics[provider.name] = diagnostics
 
-                    raw_credits = getattr(exc, "credits_used", None)
-                    attempt_credits = (
-                        round(float(raw_credits), 2)
-                        if isinstance(raw_credits, (int, float))
-                        else None
+                provider_results[provider.name] = final_results
+                all_results.extend(final_results)
+                if self.on_provider_success:
+                    self.on_provider_success(provider.name)
+
+                raw_credits = getattr(diagnostics, "credits_used", None)
+                attempt_credits = (
+                    round(float(raw_credits), 2)
+                    if isinstance(raw_credits, (int, float))
+                    else None
+                )
+                if attempt_credits is not None and attempt_credits > 0:
+                    search_credits = round(search_credits + attempt_credits, 2)
+                    if self.on_credits_used:
+                        self.on_credits_used(attempt_credits)
+
+                pending_logs.append(
+                    ScrapeLog(
+                        route_group_id=route_group_id,
+                        origin=origin,
+                        destination=destination,
+                        depart_date=depart_date,
+                        provider=provider.name,
+                        status="success" if final_results else "no_results",
+                        offers_found=len(final_results),
+                        result_reason=result_reason,
+                        raw_offers_found=diagnostics.raw_offers_found,
+                        eligible_offers_found=len(final_results),
+                        filtered_by_stop_count=filtered_by_stop_count,
+                        filtered_by_same_airline=filtered_by_same_airline,
+                        filtered_by_duration=filtered_by_duration,
+                        requested_market=market,
+                        requested_currency=currency,
+                        detected_currency=detected_currency,
+                        cheapest_price=(
+                            min(final_results, key=self._result_sort_key).price
+                            if final_results
+                            else None
+                        ),
+                        credits_used=attempt_credits,
+                        duration_ms=elapsed_ms,
                     )
-                    if attempt_credits is not None and attempt_credits > 0:
-                        search_credits = round(search_credits + attempt_credits, 2)
-                        if self.on_credits_used:
-                            self.on_credits_used(attempt_credits)
+                )
 
-                    errors[provider.name] = safe_error
-                    if self.on_provider_failure:
-                        self.on_provider_failure(provider.name, exc)
+            except Exception as exc:
+                elapsed_ms = int((time.monotonic() - start) * 1000)
+                status = _classify_exception(exc)
+                # Store a SHORT, plain-English reason -- never the raw provider
+                # body (ScrapingBee's 500 leaks long internal advice). Friendly
+                # text is capped well under the column limit.
+                safe_error = _friendly_error(exc, status)
 
-                    session.add(
-                        ScrapeLog(
-                            route_group_id=route_group_id,
-                            origin=origin,
-                            destination=destination,
-                            depart_date=depart_date,
-                            provider=provider.name,
-                            status=status,
-                            offers_found=0,
-                            credits_used=attempt_credits,
-                            error_message=safe_error[:300],
-                            duration_ms=elapsed_ms,
-                        )
+                raw_credits = getattr(exc, "credits_used", None)
+                attempt_credits = (
+                    round(float(raw_credits), 2)
+                    if isinstance(raw_credits, (int, float))
+                    else None
+                )
+                if attempt_credits is not None and attempt_credits > 0:
+                    search_credits = round(search_credits + attempt_credits, 2)
+                    if self.on_credits_used:
+                        self.on_credits_used(attempt_credits)
+
+                errors[provider.name] = safe_error
+                if self.on_provider_failure:
+                    self.on_provider_failure(provider.name, exc)
+
+                pending_logs.append(
+                    ScrapeLog(
+                        route_group_id=route_group_id,
+                        origin=origin,
+                        destination=destination,
+                        depart_date=depart_date,
+                        provider=provider.name,
+                        status=status,
+                        offers_found=0,
+                        credits_used=attempt_credits,
+                        error_message=safe_error[:300],
+                        duration_ms=elapsed_ms,
                     )
+                )
 
-            cheapest = (
-                min(all_results, key=self._result_sort_key)
-                if all_results else None
-            )
+        cheapest = (
+            min(all_results, key=self._result_sort_key)
+            if all_results else None
+        )
+
+        # Acquire the DB session only AFTER all slow provider HTTP/poll calls
+        # complete so sleeping scrapes never hold Postgres pool connections open.
+        async with self.session_factory() as session:
+            for log_entry in pending_logs:
+                session.add(log_entry)
 
             # In compare mode (persist_cheapest=False) NOTHING is persisted here:
             # variants share the leg-1 destination key, so letting every variant

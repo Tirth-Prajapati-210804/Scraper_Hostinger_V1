@@ -140,6 +140,44 @@
 .statuschip--warn { background: var(--warning-bg); border-color: var(--warning-bd); color: var(--warning); }
 .statuschip--danger { background: var(--danger-bg); border-color: var(--danger-bd); color: var(--danger); }
 .statuschip .dot { width: 7px; height: 7px; border-radius: 999px; background: currentColor; }
+.statuschip--toggle {
+  cursor: pointer;
+  transition: filter 120ms ease, box-shadow 120ms ease;
+}
+.statuschip--toggle:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+.statuschip--toggle:focus-visible {
+  outline: 2px solid var(--accent-500);
+  outline-offset: 2px;
+}
+.statuschip--toggle:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.statuschip__switch {
+  display: inline-flex;
+  align-items: center;
+  width: 26px;
+  height: 15px;
+  padding: 2px;
+  border-radius: 999px;
+  background: currentColor;
+  margin-left: 2px;
+}
+.statuschip--warn .statuschip__switch {
+  opacity: 0.7;
+}
+.statuschip__thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: #ffffff;
+  transition: transform 140ms ease;
+}
+.statuschip--toggle.is-on .statuschip__thumb {
+  transform: translateX(11px);
+}
 
 /* Fields */
 .field { display: block; }

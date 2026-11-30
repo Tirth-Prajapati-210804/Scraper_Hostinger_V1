@@ -66,7 +66,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         app.state.scheduler = scheduler
         if _should_start_scheduler_for_process():
-            scheduler.start()
+            persisted_scheduler_enabled: bool | None = None
+            try:
+                from sqlalchemy import select
+                from app.models.app_setting import AppSetting
+
+                async with AsyncSessionLocal() as session:
+                    saved = (
+                        await session.execute(
+                            select(AppSetting.value).where(AppSetting.key == "scheduler_enabled")
+                        )
+                    ).scalar_one_or_none()
+                if isinstance(saved, str):
+                    persisted_scheduler_enabled = saved.strip().lower() == "true"
+            except Exception as exc:
+                log.warning("scheduler_setting_load_failed", error=redact_text(str(exc)))
+
+            scheduler.start(auto_enabled=persisted_scheduler_enabled)
             await scheduler.recover_incomplete_run()
         else:
             log.info("scheduler_start_skipped_in_reloader_parent")

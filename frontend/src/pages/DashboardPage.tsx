@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import {
   fetchCollectionRuns,
   getCollectionStatus,
+  setSchedulerEnabled,
   stopCollection,
   triggerCollection,
   triggerGroupCollection,
@@ -94,10 +95,28 @@ export function DashboardPage() {
     onError: (error) => showToast(getErrorMessage(error, "Failed to stop collection"), "error"),
   });
 
+  const schedulerMut = useMutation({
+    mutationFn: (enabled: boolean) => setSchedulerEnabled(enabled),
+    onSuccess: (data) => {
+      showToast(
+        data.enabled
+          ? "Auto scheduler turned on."
+          : "Auto scheduler turned off (manual triggers still work).",
+        "info",
+      );
+      qc.invalidateQueries({ queryKey: ["collection-status"] });
+      qc.invalidateQueries({ queryKey: ["health"] });
+    },
+    onError: (error) =>
+      showToast(getErrorMessage(error, "Failed to update scheduler state"), "error"),
+  });
+
   const isCollecting = statusQuery.data?.is_collecting ?? false;
   const stats = statsQuery.data;
   const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
   const health = healthQuery.data;
+  const schedulerRunning =
+    statusQuery.data?.scheduler_running ?? health?.scheduler_running ?? false;
   const providerStatuses = Object.values(health?.provider_status ?? {});
   // "No API key configured" must reflect a genuinely UNconfigured provider,
   // not one that is merely in a temporary cooldown. The backend reports
@@ -161,6 +180,7 @@ export function DashboardPage() {
 
           qc.invalidateQueries({ queryKey: ["stats"] });
           qc.invalidateQueries({ queryKey: ["route-groups"] });
+          qc.invalidateQueries({ queryKey: ["route-group-progress"] });
         })
         .catch(() => {});
     }
@@ -189,15 +209,10 @@ export function DashboardPage() {
   useEffect(() => {
     if (!isCollecting) return;
 
+    // Refresh overview totals when new fares land; per-group progress bars
+    // already poll on their own 10s interval without flooding N queries per tick.
     qc.invalidateQueries({ queryKey: ["stats"] });
-    qc.invalidateQueries({ queryKey: ["route-group-progress"] });
-  }, [
-    isCollecting,
-    qc,
-    statusQuery.data?.progress?.checks_done,
-    statusQuery.data?.progress?.dates_scraped,
-    statusQuery.data?.progress?.current_origin,
-  ]);
+  }, [isCollecting, qc, statusQuery.data?.progress?.dates_scraped]);
 
   // Poll progress fast only while a collection is actually running; idle dashboards
   // poll slowly so we don't hammer the API with N requests every 10s for nothing.
@@ -281,9 +296,32 @@ export function DashboardPage() {
     <ErrorBoundary>
       <div className="stack-6">
         <PageHeader eyebrow="Dashboard" title="Flight Scraper Overview">
-          <StatusChip tone={isCollecting ? "info" : (health?.scheduler_running ?? false) ? "ok" : "warn"} dot>
-            {isCollecting ? "Collecting" : (health?.scheduler_running ?? false) ? "Scheduler Active" : "Scheduler Off"}
-          </StatusChip>
+          {isCollecting ? (
+            <StatusChip tone="info" dot>
+              Collecting
+            </StatusChip>
+          ) : null}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={schedulerRunning}
+            disabled={schedulerMut.isPending}
+            onClick={() => schedulerMut.mutate(!schedulerRunning)}
+            title={
+              schedulerRunning
+                ? "Auto-collection runs on schedule. Click to turn off."
+                : "Auto-collection is off (manual Trigger still works). Click to turn on."
+            }
+            className={`statuschip statuschip--toggle ${
+              schedulerRunning ? "statuschip--ok is-on" : "statuschip--warn"
+            }`}
+          >
+            <span className="dot" />
+            <span>{schedulerRunning ? "Scheduler Active" : "Scheduler Off"}</span>
+            <span className="statuschip__switch" aria-hidden="true">
+              <span className="statuschip__thumb" />
+            </span>
+          </button>
           <StatusChip tone="info" icon="database">
             {health?.database_status === "ok" ? "DB ok" : "DB check"}
           </StatusChip>

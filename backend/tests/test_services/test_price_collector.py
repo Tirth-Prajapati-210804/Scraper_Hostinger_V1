@@ -1157,3 +1157,43 @@ async def test_collect_single_date_forwards_search_filters_to_scrapedo() -> None
     assert kwargs["same_airline_only"] is False
     assert kwargs["max_leg_duration_minutes"] == 960
     assert kwargs["max_layover_minutes"] == 660
+
+
+@pytest.mark.asyncio
+async def test_collect_single_date_opens_db_session_only_after_provider_finishes() -> None:
+    events: list[str] = []
+
+    class TrackingSessionFactory:
+        def __call__(self):
+            return self
+
+        async def __aenter__(self):
+            events.append("session_enter")
+            session = AsyncMock()
+            session.add = MagicMock()
+            session.commit = AsyncMock(side_effect=lambda: events.append("session_commit"))
+            return session
+
+        async def __aexit__(self, exc_type, exc, tb):
+            events.append("session_exit")
+            return None
+
+    async def fake_search(**_kwargs):
+        events.append("provider_search")
+        return [make_result(491, airline="Gulf Air", provider="scrapedo")]
+
+    provider = MagicMock()
+    provider.name = "scrapedo"
+    provider.search_round_trip = AsyncMock(side_effect=fake_search)
+    provider.search_round_trip_diagnostic = None
+
+    collector = PriceCollector(
+        session_factory=TrackingSessionFactory(),
+        providers=[provider],
+    )
+    collector._upsert_cheapest = AsyncMock()
+    collector._save_all_results = AsyncMock()
+
+    await collector.collect_single_date("MAN", "DXB", DEPART, ROUTE_ID)
+
+    assert events == ["provider_search", "session_enter", "session_commit", "session_exit"]

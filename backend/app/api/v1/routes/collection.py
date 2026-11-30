@@ -5,12 +5,14 @@ from datetime import date as date_type
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.rate_limit import SlidingWindowRateLimiter, build_rate_limit_key, unwrap_client_host
 from app.db.session import get_db_session
+from app.models.app_setting import AppSetting
 from app.models.collection_run import CollectionRun
 from app.models.route_group import RouteGroup
 from app.models.scrape_log import ScrapeLog
@@ -74,6 +76,10 @@ async def _get_accessible_group(
     return group
 
 
+class SchedulerToggleRequest(BaseModel):
+    enabled: bool
+
+
 @router.get("/status")
 async def collection_status(
     request: Request,
@@ -87,6 +93,30 @@ async def collection_status(
     if scheduler.is_collecting:
         result["progress"] = scheduler.progress
     return result
+
+
+@router.post("/scheduler")
+async def toggle_scheduler(
+    body: SchedulerToggleRequest,
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    _: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    value_str = "true" if body.enabled else "false"
+    existing = await session.get(AppSetting, "scheduler_enabled")
+    if existing is not None:
+        existing.value = value_str
+    else:
+        session.add(AppSetting(key="scheduler_enabled", value=value_str))
+    await session.commit()
+
+    scheduler = request.app.state.scheduler
+    scheduler_running = scheduler.set_auto_enabled(body.enabled)
+    return {
+        "status": "enabled" if body.enabled else "paused",
+        "enabled": body.enabled,
+        "scheduler_running": scheduler_running,
+    }
 
 
 @router.post("/trigger")
